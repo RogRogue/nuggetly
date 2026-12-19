@@ -27,7 +27,7 @@ use tray::{
     CMD_REFRESH, CMD_STARTUP,
 };
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{
@@ -37,11 +37,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, KillTimer, LoadCursorW, PostQuitMessage, SetCursor, SetTimer,
-    TranslateMessage, HTCLIENT, IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MSG, WA_INACTIVE, WM_ACTIVATE,
-    WM_DPICHANGED, WM_DPICHANGED_AFTERPARENT, WM_GETOBJECT, WM_IME_NOTIFY, WM_IME_SETCONTEXT,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCCALCSIZE,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_SHOWWINDOW, WM_TIMER, WM_WINDOWPOSCHANGING,
+    DispatchMessageW, GetCursorPos, GetMessageW, GetWindowRect, KillTimer, LoadCursorW,
+    PostQuitMessage, SetCursor, SetTimer, TranslateMessage, HTCLIENT, IDC_ARROW, IDC_HAND,
+    MA_NOACTIVATE, MSG, WA_INACTIVE, WM_ACTIVATE, WM_DPICHANGED, WM_DPICHANGED_AFTERPARENT,
+    WM_GETOBJECT, WM_IME_NOTIFY, WM_IME_SETCONTEXT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_RBUTTONUP, WM_SETCURSOR, WM_SHOWWINDOW,
+    WM_TIMER, WM_WINDOWPOSCHANGING,
 };
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -553,6 +554,16 @@ fn mouse_xy_dip(lparam: LPARAM, scale: f32) -> (f32, f32) {
     (x / scale, y / scale)
 }
 
+unsafe fn cursor_inside_hwnd(hwnd: HWND) -> bool {
+    let mut pt = POINT::default();
+    let mut rc = RECT::default();
+    if GetCursorPos(&mut pt).is_ok() && GetWindowRect(hwnd, &mut rc).is_ok() {
+        pt.x >= rc.left && pt.x < rc.right && pt.y >= rc.top && pt.y < rc.bottom
+    } else {
+        false
+    }
+}
+
 unsafe extern "system" fn widget_wndproc(
     hwnd: HWND,
     msg: u32,
@@ -565,6 +576,24 @@ unsafe extern "system" fn widget_wndproc(
         WM_GETOBJECT | WM_SHOWWINDOW | WM_WINDOWPOSCHANGING | WM_NCCALCSIZE | WM_IME_SETCONTEXT
         | WM_IME_NOTIFY => return LRESULT(0),
         _ => {}
+    }
+
+    // Open the modal context menu outside APP's RefCell borrow so re-entrant
+    // WM_MOUSELEAVE and timer messages are processed instead of dropped.
+    if msg == WM_RBUTTONUP {
+        let cmd = show_context_menu(hwnd);
+        APP.with(|cell| {
+            if let Ok(mut borrow) = cell.try_borrow_mut() {
+                if let Some(app) = borrow.as_mut() {
+                    app.widget_tracking_mouse = false;
+                    if !cursor_inside_hwnd(hwnd) && app.widget.set_hovered(false) {
+                        app.render_all();
+                    }
+                    app.handle_menu_cmd(cmd);
+                }
+            }
+        });
+        return LRESULT(0);
     }
 
     let handled = APP.with(|cell| {
@@ -611,6 +640,12 @@ unsafe extern "system" fn widget_wndproc(
                         let cover_bytes = app.track.thumbnail_bytes.as_ref().map(|a| a.as_slice());
                         app.widget
                             .sync_parent_and_position(&app.ctx, app.track.is_active, cover_bytes);
+                        if app.widget.is_hovered && !cursor_inside_hwnd(hwnd) {
+                            app.widget_tracking_mouse = false;
+                            if app.widget.set_hovered(false) {
+                                app.render_all();
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -679,11 +714,6 @@ unsafe extern "system" fn widget_wndproc(
                 app.render_all();
                 Some(LRESULT(0))
             }
-            WM_RBUTTONUP => {
-                let cmd = show_context_menu(hwnd);
-                app.handle_menu_cmd(cmd);
-                Some(LRESULT(0))
-            }
             _ => None,
         }
     });
@@ -709,6 +739,7 @@ unsafe extern "system" fn flyout_wndproc(
             WM_ACTIVATE => {
                 if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE && !app.flyout.keep_open_preview {
                     app.flyout.last_deactivated = Some(Instant::now());
+                    app.flyout_tracking_mouse = false;
                     app.flyout.hide();
                     app.set_progress_timer(false);
                 }
@@ -830,6 +861,26 @@ unsafe extern "system" fn tray_wndproc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // Open the modal context menu outside APP's RefCell borrow so re-entrant
+    // WM_MOUSELEAVE and timer messages are processed instead of dropped.
+    if msg == WM_TRAY_ICON && TrayIcon::is_context_click(lparam) {
+        let cmd = show_context_menu(hwnd);
+        APP.with(|cell| {
+            if let Ok(mut borrow) = cell.try_borrow_mut() {
+                if let Some(app) = borrow.as_mut() {
+                    if app.widget.is_hovered && !cursor_inside_hwnd(app.widget.hwnd) {
+                        app.widget_tracking_mouse = false;
+                        if app.widget.set_hovered(false) {
+                            app.render_all();
+                        }
+                    }
+                    app.handle_menu_cmd(cmd);
+                }
+            }
+        });
+        return LRESULT(0);
+    }
+
     let handled = APP.with(|cell| {
         let Ok(mut borrow) = cell.try_borrow_mut() else {
             return None;
@@ -843,10 +894,6 @@ unsafe extern "system" fn tray_wndproc(
                 if let Some(ref s) = app.smtc {
                     s.send(SmtcCommand::FocusSpotify);
                 }
-                return Some(LRESULT(0));
-            } else if TrayIcon::is_context_click(lparam) {
-                let cmd = show_context_menu(hwnd);
-                app.handle_menu_cmd(cmd);
                 return Some(LRESULT(0));
             }
         } else if let Some(ref t) = app.tray {
