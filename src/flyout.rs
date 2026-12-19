@@ -1,0 +1,378 @@
+use crate::renderer::{
+    draw_flyout, flyout_cover_rect, flyout_next_rect, flyout_play_rect, flyout_prev_rect,
+    flyout_progress_hit_rect, point_in_rect, FlyoutDrawParams, LayeredSurface, MarqueeState,
+    RenderContext,
+};
+use crate::state::to_wide_null;
+use std::ffi::c_void;
+use std::time::Instant;
+use windows::core::{s, PCWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_ROUND,
+};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DestroyWindow, FindWindowW, GetWindowRect, LoadCursorW, RegisterClassW,
+    SetForegroundWindow, ShowWindow, IDC_ARROW, SW_HIDE, SW_SHOW, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+};
+
+pub const FLYOUT_WIDTH_DIP: f32 = 344.0;
+pub const FLYOUT_HEIGHT_DIP: f32 = 182.0;
+
+#[repr(C)]
+struct AccentPolicy {
+    accent_state: u32,
+    accent_flags: u32,
+    gradient_color: u32,
+    animation_id: u32,
+}
+
+#[repr(C)]
+struct WindowCompositionAttributeData {
+    attribute: u32,
+    data: *mut c_void,
+    size_of_data: usize,
+}
+
+type SetWcaFn = unsafe extern "system" fn(HWND, *mut WindowCompositionAttributeData) -> i32;
+
+const ACCENT_ENABLE_BLURBEHIND: u32 = 3;
+const WCA_ACCENT_POLICY: u32 = 19;
+
+pub struct FlyoutWindow {
+    pub hwnd: HWND,
+    pub surface: LayeredSurface,
+    pub scale: f32,
+    pub screen_x: i32,
+    pub screen_y: i32,
+    pub visible: bool,
+    pub open_anim_start: Option<Instant>,
+    pub last_deactivated: Option<Instant>,
+    pub hover_progress: bool,
+    pub hover_cover: bool,
+    pub hover_prev: bool,
+    pub press_prev: bool,
+    pub hover_play: bool,
+    pub press_play: bool,
+    pub hover_next: bool,
+    pub press_next: bool,
+    pub title_marquee: MarqueeState,
+    pub keep_open_preview: bool,
+}
+
+impl FlyoutWindow {
+    pub fn new(
+        ctx: &RenderContext,
+        wndproc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> windows::Win32::Foundation::LRESULT,
+        keep_open_preview: bool,
+    ) -> windows::core::Result<Self> {
+        unsafe {
+            let hinst = GetModuleHandleW(None)?;
+            let class_name = to_wide_null("SpotifyTaskbarWidgetRsFlyout");
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(wndproc),
+                hInstance: hinst.into(),
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                lpszClassName: PCWSTR(class_name.as_ptr()),
+                ..Default::default()
+            };
+            let _ = RegisterClassW(&wc);
+
+            let hwnd = CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                PCWSTR(class_name.as_ptr()),
+                PCWSTR(to_wide_null("Spotify Flyout").as_ptr()),
+                WS_POPUP,
+                0,
+                0,
+                FLYOUT_WIDTH_DIP as i32,
+                FLYOUT_HEIGHT_DIP as i32,
+                HWND::default(),
+                None,
+                hinst,
+                None,
+            )?;
+
+            let dark: i32 = 1;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &dark as *const i32 as *const _,
+                std::mem::size_of::<i32>() as u32,
+            );
+            let corner: i32 = DWMWCP_ROUND.0;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &corner as *const i32 as *const _,
+                std::mem::size_of::<i32>() as u32,
+            );
+            enable_blur_behind(hwnd);
+
+            let dpi = get_taskbar_dpi();
+            let scale = dpi / 96.0;
+            let w_px = (FLYOUT_WIDTH_DIP * scale).round() as i32;
+            let h_px = (FLYOUT_HEIGHT_DIP * scale).round() as i32;
+            let surface = LayeredSurface::new(ctx, w_px, h_px, dpi)?;
+
+            Ok(Self {
+                hwnd,
+                surface,
+                scale,
+                screen_x: 0,
+                screen_y: 0,
+                visible: false,
+                open_anim_start: None,
+                last_deactivated: None,
+                hover_progress: false,
+                hover_cover: false,
+                hover_prev: false,
+                press_prev: false,
+                hover_play: false,
+                press_play: false,
+                hover_next: false,
+                press_next: false,
+                title_marquee: MarqueeState::default(),
+                keep_open_preview,
+            })
+        }
+    }
+
+    pub fn update_position(&mut self, ctx: &RenderContext, cover_bytes: Option<&[u8]>) {
+        let tray = unsafe { FindWindowW(PCWSTR(to_wide_null("Shell_TrayWnd").as_ptr()), PCWSTR::null()) }
+            .unwrap_or_default();
+        if tray.0.is_null() {
+            return;
+        }
+        let mut rect = RECT::default();
+        if unsafe { GetWindowRect(tray, &mut rect) }.is_err() {
+            return;
+        }
+        let dpi = unsafe { GetDpiForWindow(tray) } as f32;
+        let dpi = if dpi > 0.0 { dpi } else { 96.0 };
+        let scale = dpi / 96.0;
+        let w_px = (FLYOUT_WIDTH_DIP * scale).round() as i32;
+        let h_px = (FLYOUT_HEIGHT_DIP * scale).round() as i32;
+
+        if (scale - self.scale).abs() > 0.01 || self.surface.width != w_px || self.surface.height != h_px {
+            if let Ok(mut new_surface) = LayeredSurface::new(ctx, w_px, h_px, dpi) {
+                new_surface.set_cover(ctx, cover_bytes, 192);
+                self.surface = new_surface;
+                self.scale = scale;
+            }
+        }
+
+        self.screen_x = rect.left + (12.0 * scale).round() as i32;
+        self.screen_y = rect.top - h_px - (10.0 * scale).round() as i32;
+    }
+
+    pub fn show(&mut self, ctx: &RenderContext, cover_bytes: Option<&[u8]>, animate: bool) {
+        self.update_position(ctx, cover_bytes);
+        enable_blur_behind(self.hwnd);
+        self.visible = true;
+        self.open_anim_start = if animate { Some(Instant::now()) } else { None };
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(self.hwnd);
+        }
+    }
+
+    pub fn hide(&mut self) {
+        self.visible = false;
+        self.open_anim_start = None;
+        self.hover_progress = false;
+        self.hover_cover = false;
+        self.hover_prev = false;
+        self.press_prev = false;
+        self.hover_play = false;
+        self.press_play = false;
+        self.hover_next = false;
+        self.press_next = false;
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
+    }
+
+    pub fn can_toggle_open(&self) -> bool {
+        if self.visible {
+            return false;
+        }
+        match self.last_deactivated {
+            Some(at) => at.elapsed().as_millis() >= 260,
+            None => true,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render(
+        &mut self,
+        ctx: &RenderContext,
+        title: &str,
+        artist: &str,
+        album: &str,
+        is_playing: bool,
+        pos_ms: i64,
+        dur_ms: i64,
+    ) -> bool {
+        if !self.visible {
+            return false;
+        }
+
+        let mut anim = draw_flyout(
+            ctx,
+            &self.surface,
+            FlyoutDrawParams {
+                width_dip: FLYOUT_WIDTH_DIP,
+                height_dip: FLYOUT_HEIGHT_DIP,
+                title,
+                artist,
+                album,
+                is_playing,
+                pos_ms,
+                dur_ms,
+                hover_progress: self.hover_progress,
+                hover_prev: self.hover_prev,
+                press_prev: self.press_prev,
+                hover_play: self.hover_play,
+                press_play: self.press_play,
+                hover_next: self.hover_next,
+                press_next: self.press_next,
+                title_marquee: &mut self.title_marquee,
+            },
+        );
+
+        let mut y_offset = 0i32;
+        let mut alpha = 255u8;
+        if let Some(start) = self.open_anim_start {
+            let t = (start.elapsed().as_secs_f32() / 0.16).clamp(0.0, 1.0);
+            let ease = 1.0 - (1.0 - t).powi(3);
+            y_offset = ((1.0 - ease) * 12.0 * self.scale).round() as i32;
+            alpha = (ease * 255.0).round().clamp(0.0, 255.0) as u8;
+            if t < 1.0 {
+                anim = true;
+            } else {
+                self.open_anim_start = None;
+            }
+        }
+
+        self.surface.present(
+            self.hwnd,
+            POINT {
+                x: self.screen_x,
+                y: self.screen_y + y_offset,
+            },
+            alpha,
+        );
+
+        anim
+    }
+
+    pub fn update_hover(&mut self, x_dip: f32, y_dip: f32) -> bool {
+        let hp = point_in_rect(x_dip, y_dip, flyout_progress_hit_rect(FLYOUT_WIDTH_DIP));
+        let hprev = point_in_rect(x_dip, y_dip, flyout_prev_rect(FLYOUT_WIDTH_DIP));
+        let hplay = point_in_rect(x_dip, y_dip, flyout_play_rect(FLYOUT_WIDTH_DIP));
+        let hnext = point_in_rect(x_dip, y_dip, flyout_next_rect(FLYOUT_WIDTH_DIP));
+
+        let changed = hp != self.hover_progress
+            || hprev != self.hover_prev
+            || hplay != self.hover_play
+            || hnext != self.hover_next;
+
+        self.hover_progress = hp;
+        self.hover_cover = Self::hit_cover(x_dip, y_dip);
+        self.hover_prev = hprev;
+        self.hover_play = hplay;
+        self.hover_next = hnext;
+        changed
+    }
+
+    pub fn is_cursor_interactive(&self) -> bool {
+        self.hover_cover
+            || self.hover_progress
+            || self.hover_prev
+            || self.hover_play
+            || self.hover_next
+    }
+
+    pub fn clear_hover(&mut self) -> bool {
+        let changed = self.hover_progress
+            || self.hover_prev
+            || self.press_prev
+            || self.hover_play
+            || self.press_play
+            || self.hover_next
+            || self.press_next;
+        self.hover_progress = false;
+        self.hover_cover = false;
+        self.hover_prev = false;
+        self.press_prev = false;
+        self.hover_play = false;
+        self.press_play = false;
+        self.hover_next = false;
+        self.press_next = false;
+        changed
+    }
+
+    pub fn hit_cover(x_dip: f32, y_dip: f32) -> bool {
+        point_in_rect(x_dip, y_dip, flyout_cover_rect())
+    }
+
+    pub fn hit_progress(x_dip: f32, y_dip: f32) -> Option<f32> {
+        let r = flyout_progress_hit_rect(FLYOUT_WIDTH_DIP);
+        if point_in_rect(x_dip, y_dip, r) {
+            Some(((x_dip - r.left) / (r.right - r.left)).clamp(0.0, 1.0))
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for FlyoutWindow {
+    fn drop(&mut self) {
+        if !self.hwnd.0.is_null() {
+            unsafe {
+                let _ = DestroyWindow(self.hwnd);
+            }
+        }
+    }
+}
+
+fn enable_blur_behind(hwnd: HWND) {
+    let mut accent = AccentPolicy {
+        accent_state: ACCENT_ENABLE_BLURBEHIND,
+        accent_flags: 0,
+        gradient_color: 0,
+        animation_id: 0,
+    };
+    let mut data = WindowCompositionAttributeData {
+        attribute: WCA_ACCENT_POLICY,
+        data: &mut accent as *mut AccentPolicy as *mut c_void,
+        size_of_data: std::mem::size_of::<AccentPolicy>(),
+    };
+    unsafe {
+        if let Ok(hmod) = GetModuleHandleW(PCWSTR(to_wide_null("user32.dll").as_ptr())) {
+            if let Some(proc_fn) = GetProcAddress(hmod, s!("SetWindowCompositionAttribute")) {
+                let func: SetWcaFn = std::mem::transmute(proc_fn);
+                let _ = func(hwnd, &mut data);
+            }
+        }
+    }
+}
+
+fn get_taskbar_dpi() -> f32 {
+    unsafe {
+        let tray = FindWindowW(PCWSTR(to_wide_null("Shell_TrayWnd").as_ptr()), PCWSTR::null())
+            .unwrap_or_default();
+        if !tray.0.is_null() {
+            let dpi = GetDpiForWindow(tray) as f32;
+            if dpi > 0.0 {
+                return dpi;
+            }
+        }
+        96.0
+    }
+}

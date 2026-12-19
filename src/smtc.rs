@@ -1,0 +1,554 @@
+use crate::state::{to_wide_null, AppEvent, TrackInfo};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+use windows::core::{PCWSTR, PWSTR};
+use windows::Foundation::{EventRegistrationToken, TypedEventHandler};
+use windows::Media::Control::{
+    GlobalSystemMediaTransportControlsSession, GlobalSystemMediaTransportControlsSessionManager,
+    GlobalSystemMediaTransportControlsSessionPlaybackStatus,
+};
+use windows::Storage::Streams::DataReader;
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, WPARAM};
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SetForegroundWindow,
+    ShowWindow, SW_RESTORE, SW_SHOW,
+};
+
+pub enum SmtcCommand {
+    TogglePlayPause,
+    SkipNext,
+    SkipPrevious,
+    SeekMs(i64),
+    FocusSpotify,
+    Refresh,
+}
+
+#[derive(Clone)]
+pub struct SmtcHandle {
+    cmd_tx: Sender<SmtcCommand>,
+}
+
+impl SmtcHandle {
+    pub fn send(&self, cmd: SmtcCommand) {
+        let _ = self.cmd_tx.send(cmd);
+    }
+}
+
+struct SessionTracker {
+    manager: GlobalSystemMediaTransportControlsSessionManager,
+    session: Option<GlobalSystemMediaTransportControlsSession>,
+    session_media_token: Option<EventRegistrationToken>,
+    session_playback_token: Option<EventRegistrationToken>,
+    session_timeline_token: Option<EventRegistrationToken>,
+    last_track_sig: String,
+    cached_thumb: Option<Arc<Vec<u8>>>,
+    last_raw_tl_ticks: i64,
+    last_pos_ms: i64,
+    last_dur_ms: i64,
+    last_is_playing: bool,
+    last_active: bool,
+    event_tx: Sender<AppEvent>,
+    notify_hwnd_bits: isize,
+}
+
+impl SessionTracker {
+    fn notify_ui(&self, msg: u32) {
+        if self.notify_hwnd_bits != 0 {
+            unsafe {
+                let _ = PostMessageW(HWND(self.notify_hwnd_bits as *mut _), msg, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+
+    fn detach_session(&mut self) {
+        if let Some(s) = self.session.take() {
+            if let Some(tok) = self.session_media_token.take() {
+                let _ = s.RemoveMediaPropertiesChanged(tok);
+            }
+            if let Some(tok) = self.session_playback_token.take() {
+                let _ = s.RemovePlaybackInfoChanged(tok);
+            }
+            if let Some(tok) = self.session_timeline_token.take() {
+                let _ = s.RemoveTimelinePropertiesChanged(tok);
+            }
+        }
+        self.last_track_sig.clear();
+        self.cached_thumb = None;
+    }
+
+    fn find_spotify_session(&self) -> Option<GlobalSystemMediaTransportControlsSession> {
+        let sessions = self.manager.GetSessions().ok()?;
+        let count = sessions.Size().ok()?;
+        for i in 0..count {
+            if let Ok(s) = sessions.GetAt(i) {
+                if let Ok(aumid) = s.SourceAppUserModelId() {
+                    if aumid.to_string_lossy().to_lowercase().contains("spotify") {
+                        return Some(s);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn attach_best(&mut self, cmd_tx: &Sender<SmtcCommand>) -> bool {
+        let candidate = self.find_spotify_session();
+        let same = match (&self.session, &candidate) {
+            (Some(a), Some(b)) => {
+                let id_a = a.SourceAppUserModelId().map(|s| s.to_string_lossy()).unwrap_or_default();
+                let id_b = b.SourceAppUserModelId().map(|s| s.to_string_lossy()).unwrap_or_default();
+                id_a == id_b
+            }
+            (None, None) => true,
+            _ => false,
+        };
+
+        if same {
+            return false;
+        }
+
+        self.detach_session();
+
+        if let Some(s) = candidate {
+            let tx1 = cmd_tx.clone();
+            if let Ok(tok) = s.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
+                let _ = tx1.send(SmtcCommand::Refresh);
+                Ok(())
+            })) {
+                self.session_media_token = Some(tok);
+            }
+
+            let tx2 = cmd_tx.clone();
+            if let Ok(tok) = s.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
+                let _ = tx2.send(SmtcCommand::Refresh);
+                Ok(())
+            })) {
+                self.session_playback_token = Some(tok);
+            }
+
+            let tx3 = cmd_tx.clone();
+            if let Ok(tok) = s.TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| {
+                let _ = tx3.send(SmtcCommand::Refresh);
+                Ok(())
+            })) {
+                self.session_timeline_token = Some(tok);
+            }
+
+            self.session = Some(s);
+        }
+
+        true
+    }
+
+    fn emit_inactive(&mut self) {
+        if self.last_active {
+            self.last_active = false;
+            self.last_is_playing = false;
+            self.last_pos_ms = 0;
+            self.last_dur_ms = 0;
+            let _ = self.event_tx.send(AppEvent::TrackChanged(TrackInfo::inactive()));
+            self.notify_ui(crate::state::WM_APP_TRACK_UPDATED);
+        }
+    }
+
+    fn refresh(&mut self, cmd_tx: &Sender<SmtcCommand>) {
+        self.attach_best(cmd_tx);
+
+        let Some(session) = self.session.clone() else {
+            self.emit_inactive();
+            return;
+        };
+
+        // Desktop Spotify can leave a ghost SMTC session after exiting.
+        let aumid = session
+            .SourceAppUserModelId()
+            .map(|s| s.to_string_lossy())
+            .unwrap_or_default();
+        let is_desktop_spotify = aumid.eq_ignore_ascii_case("Spotify.exe")
+            || aumid.to_lowercase().contains("spotifyab.spotifymusic");
+        if is_desktop_spotify && !is_spotify_process_running() {
+            self.emit_inactive();
+            return;
+        }
+
+        let pb_info = match session.GetPlaybackInfo() {
+            Ok(p) => p,
+            Err(_) => {
+                self.emit_inactive();
+                return;
+            }
+        };
+        let status = match pb_info.PlaybackStatus() {
+            Ok(st) => st,
+            Err(_) => {
+                self.emit_inactive();
+                return;
+            }
+        };
+
+        if status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Closed
+            || status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Stopped
+        {
+            self.emit_inactive();
+            return;
+        }
+
+        let props = match session.TryGetMediaPropertiesAsync().and_then(|op| op.get()) {
+            Ok(p) => p,
+            Err(_) => return,
+        };
+
+        let title = props.Title().map(|s| s.to_string_lossy().trim().to_string()).unwrap_or_default();
+        if title.is_empty() {
+            self.emit_inactive();
+            return;
+        }
+        let artist = props.Artist().map(|s| s.to_string_lossy().trim().to_string()).unwrap_or_default();
+        let album = props.AlbumTitle().map(|s| s.to_string_lossy().trim().to_string()).unwrap_or_default();
+        let is_playing = status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
+
+        let sig = format!("{title}\n{artist}");
+        let track_changed = sig != self.last_track_sig;
+        let was_playing = if self.last_active {
+            Some(self.last_is_playing)
+        } else {
+            None
+        };
+
+        if track_changed {
+            self.last_track_sig = sig;
+            self.cached_thumb = read_thumbnail_bytes(&props).map(Arc::new);
+        }
+
+        let mut dur_ms = self.last_dur_ms;
+        let mut pos_ms = self.last_pos_ms;
+        let mut raw_tl_ticks = self.last_raw_tl_ticks;
+        let mut anchor_instant = Instant::now();
+
+        if let Ok(tl) = session.GetTimelineProperties() {
+            if let (Ok(start), Ok(end), Ok(pos), Ok(updated)) = (
+                tl.StartTime(),
+                tl.EndTime(),
+                tl.Position(),
+                tl.LastUpdatedTime(),
+            ) {
+                let d_ticks = end.Duration - start.Duration;
+                dur_ms = if d_ticks > 0 { d_ticks / 10_000 } else { 0 };
+                let p_ms = if pos.Duration > 0 { pos.Duration / 10_000 } else { 0 };
+                raw_tl_ticks = updated.UniversalTime;
+
+                if track_changed && raw_tl_ticks <= self.last_raw_tl_ticks {
+                    // Stale timeline from previous track
+                    pos_ms = 0;
+                    anchor_instant = Instant::now();
+                } else if was_playing == Some(false) && is_playing && raw_tl_ticks == self.last_raw_tl_ticks {
+                    // Resumed from pause with unchanged timestamp: keep paused pos anchored at now
+                    pos_ms = self.last_pos_ms;
+                    anchor_instant = Instant::now();
+                } else if dur_ms > 0 && p_ms > dur_ms {
+                    pos_ms = 0;
+                    anchor_instant = Instant::now();
+                } else {
+                    pos_ms = p_ms;
+                    // Adjust anchor_instant backwards by how long ago SMTC reported this timestamp
+                    if raw_tl_ticks > 0 {
+                        let now_ft = current_filetime_100ns();
+                        let age_100ns = now_ft.saturating_sub(raw_tl_ticks);
+                        if age_100ns > 0 && age_100ns < 10_000_000 * 600 {
+                            let age = Duration::from_nanos((age_100ns as u64) * 100);
+                            if let Some(past) = Instant::now().checked_sub(age) {
+                                anchor_instant = past;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        self.last_raw_tl_ticks = raw_tl_ticks;
+        self.last_dur_ms = dur_ms;
+        self.last_pos_ms = pos_ms;
+        self.last_is_playing = is_playing;
+        self.last_active = true;
+
+        let info = TrackInfo {
+            title,
+            artist,
+            album,
+            is_playing,
+            duration_ms: dur_ms,
+            position_ms: pos_ms,
+            last_updated: anchor_instant,
+            thumbnail_bytes: self.cached_thumb.clone(),
+            is_active: true,
+        };
+
+        let _ = self.event_tx.send(AppEvent::TrackChanged(info));
+        self.notify_ui(crate::state::WM_APP_TRACK_UPDATED);
+    }
+}
+
+pub fn start_smtc_service(notify_hwnd: HWND, event_tx: Sender<AppEvent>) -> SmtcHandle {
+    let (cmd_tx, cmd_rx): (Sender<SmtcCommand>, Receiver<SmtcCommand>) = mpsc::channel();
+    let tx_for_callbacks = cmd_tx.clone();
+    let hwnd_bits = notify_hwnd.0 as isize;
+
+    thread::Builder::new()
+        .name("smtc-worker".into())
+        .spawn(move || unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+
+            let Ok(manager) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+                .and_then(|op| op.get())
+            else {
+                CoUninitialize();
+                return;
+            };
+
+            let tx_sessions = tx_for_callbacks.clone();
+            let _sessions_tok = manager.SessionsChanged(&TypedEventHandler::new(move |_, _| {
+                let _ = tx_sessions.send(SmtcCommand::Refresh);
+                Ok(())
+            }));
+
+            let tx_current = tx_for_callbacks.clone();
+            let _current_tok = manager.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
+                let _ = tx_current.send(SmtcCommand::Refresh);
+                Ok(())
+            }));
+
+            let mut tracker = SessionTracker {
+                manager,
+                session: None,
+                session_media_token: None,
+                session_playback_token: None,
+                session_timeline_token: None,
+                last_track_sig: String::new(),
+                cached_thumb: None,
+                last_raw_tl_ticks: 0,
+                last_pos_ms: 0,
+                last_dur_ms: 0,
+                last_is_playing: false,
+                last_active: false,
+                event_tx,
+                notify_hwnd_bits: hwnd_bits,
+            };
+
+            tracker.refresh(&tx_for_callbacks);
+
+            loop {
+                match cmd_rx.recv_timeout(Duration::from_secs(4)) {
+                    Ok(SmtcCommand::Refresh) => {
+                        tracker.refresh(&tx_for_callbacks);
+                    }
+                    Ok(SmtcCommand::TogglePlayPause) => {
+                        if let Some(s) = &tracker.session {
+                            let _ = s.TryTogglePlayPauseAsync().and_then(|op| op.get());
+                        }
+                    }
+                    Ok(SmtcCommand::SkipNext) => {
+                        if let Some(s) = &tracker.session {
+                            let _ = s.TrySkipNextAsync().and_then(|op| op.get());
+                        }
+                    }
+                    Ok(SmtcCommand::SkipPrevious) => {
+                        if let Some(s) = &tracker.session {
+                            let _ = s.TrySkipPreviousAsync().and_then(|op| op.get());
+                        }
+                    }
+                    Ok(SmtcCommand::SeekMs(ms)) => {
+                        let clamped = if tracker.last_dur_ms > 0 {
+                            ms.clamp(0, tracker.last_dur_ms)
+                        } else {
+                            ms.max(0)
+                        };
+                        if let Some(s) = &tracker.session {
+                            let _ = s
+                                .TryChangePlaybackPositionAsync(clamped * 10_000)
+                                .and_then(|op| op.get());
+                            tracker.last_pos_ms = clamped;
+                            let _ = tracker.event_tx.send(AppEvent::TimelineChanged {
+                                position_ms: clamped,
+                                duration_ms: tracker.last_dur_ms,
+                                is_playing: tracker.last_is_playing,
+                                at: Instant::now(),
+                            });
+                            tracker.notify_ui(crate::state::WM_APP_TIMELINE_UPDATED);
+                        }
+                    }
+                    Ok(SmtcCommand::FocusSpotify) => {
+                        focus_spotify_window();
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        // Light periodic liveness check for ghost SMTC sessions
+                        if tracker.last_active && !is_spotify_process_running() {
+                            tracker.emit_inactive();
+                        } else if !tracker.last_active {
+                            tracker.refresh(&tx_for_callbacks);
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+
+            tracker.detach_session();
+            CoUninitialize();
+        })
+        .expect("failed to spawn smtc worker");
+
+    SmtcHandle { cmd_tx }
+}
+
+fn read_thumbnail_bytes(
+    props: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties,
+) -> Option<Vec<u8>> {
+    let thumb_ref = props.Thumbnail().ok()?;
+    let stream = thumb_ref.OpenReadAsync().ok()?.get().ok()?;
+    let size = stream.Size().ok()?;
+    if size == 0 || size > 10 * 1024 * 1024 {
+        return None;
+    }
+    let reader = DataReader::CreateDataReader(&stream).ok()?;
+    let loaded = reader.LoadAsync(size as u32).ok()?.get().ok()?;
+    if loaded == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; loaded as usize];
+    reader.ReadBytes(&mut buf).ok()?;
+    Some(buf)
+}
+
+fn current_filetime_100ns() -> i64 {
+    use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+    unsafe {
+        let ft = GetSystemTimeAsFileTime();
+        ((ft.dwHighDateTime as i64) << 32) | (ft.dwLowDateTime as i64)
+    }
+}
+
+pub fn is_spotify_process_running() -> bool {
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return true;
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut found = false;
+        if Process32FirstW(snap, &mut entry).is_ok() {
+            loop {
+                let len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+                if name.eq_ignore_ascii_case("Spotify.exe") {
+                    found = true;
+                    break;
+                }
+                if Process32NextW(snap, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = windows::Win32::Foundation::CloseHandle(snap);
+        found
+    }
+}
+
+pub fn focus_spotify_window() {
+    let spotify_pids = get_spotify_pids();
+    if !spotify_pids.is_empty() {
+        let found: Arc<Mutex<Option<HWND>>> = Arc::new(Mutex::new(None));
+        let data = Box::into_raw(Box::new((spotify_pids, found.clone())));
+        unsafe {
+            let _ = EnumWindows(Some(enum_spotify_window), LPARAM(data as isize));
+            let _ = Box::from_raw(data);
+        }
+        let found_hwnd = found.lock().ok().and_then(|g| *g);
+        if let Some(hwnd) = found_hwnd {
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+                let _ = SetForegroundWindow(hwnd);
+            }
+            return;
+        }
+    }
+
+    unsafe {
+        let op = to_wide_null("open");
+        let uri = to_wide_null("spotify:");
+        ShellExecuteW(
+            HWND::default(),
+            PCWSTR(op.as_ptr()),
+            PCWSTR(uri.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOW,
+        );
+    }
+}
+
+fn get_spotify_pids() -> Vec<u32> {
+    let mut pids = Vec::new();
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return pids;
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(snap, &mut entry).is_ok() {
+            loop {
+                let len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+                if name.eq_ignore_ascii_case("Spotify.exe") {
+                    pids.push(entry.th32ProcessID);
+                }
+                if Process32NextW(snap, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = windows::Win32::Foundation::CloseHandle(snap);
+    }
+    pids
+}
+
+unsafe extern "system" fn enum_spotify_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let data = &*(lparam.0 as *const (Vec<u32>, Arc<Mutex<Option<HWND>>>));
+    if !IsWindowVisible(hwnd).as_bool() {
+        return BOOL(1);
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if data.0.contains(&pid) {
+        let mut title_buf = [0u16; 128];
+        let len = windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(
+            hwnd,
+            &mut title_buf,
+        );
+        if len > 0 {
+            let _ = PWSTR(title_buf.as_mut_ptr());
+            if let Ok(mut guard) = data.1.lock() {
+                *guard = Some(hwnd);
+            }
+            return BOOL(0);
+        }
+    }
+    BOOL(1)
+}
