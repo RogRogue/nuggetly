@@ -833,6 +833,26 @@ pub struct FlyoutDrawParams<'a> {
     pub accent_rgb: Option<(f32, f32, f32)>,
     pub flyout_lyrics: Option<[&'a str; 5]>,
     pub lyric_transition: Option<(f32, f32)>,
+    pub hover_lyric: Option<usize>,
+    pub press_lyric: Option<usize>,
+}
+
+pub const FLYOUT_LYRIC_ROWS: [(f32, f32); 5] = [
+    (185.0, 204.0),
+    (205.0, 226.0),
+    (229.0, 257.0),
+    (260.0, 281.0),
+    (282.0, 301.0),
+];
+
+pub fn flyout_lyric_row_rect(width_dip: f32, slot: usize) -> D2D_RECT_F {
+    let (top, bottom) = FLYOUT_LYRIC_ROWS[slot];
+    D2D_RECT_F {
+        left: 16.0,
+        top,
+        right: width_dip - 16.0,
+        bottom,
+    }
 }
 
 pub fn flyout_lyric_transition(t: f32, dir: f32) -> (f32, [f32; 5]) {
@@ -1139,19 +1159,32 @@ pub fn draw_flyout(
             }
 
             let pill = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: 16.0,
-                    top: 229.0,
-                    right: p.width_dip - 16.0,
-                    bottom: 257.0,
-                },
+                rect: flyout_lyric_row_rect(p.width_dip, 2),
                 radiusX: 6.0,
                 radiusY: 6.0,
             };
+            let active_pressed = p.press_lyric == Some(2);
+            let active_hovered = p.hover_lyric == Some(2);
             let pill_bg = if let Some((ar, ag, ab)) = p.accent_rgb {
-                Rgba(ar, ag, ab, if p.is_light { 0.14 } else { 0.20 })
+                let alpha = if active_pressed {
+                    if p.is_light { 0.10 } else { 0.15 }
+                } else if active_hovered {
+                    if p.is_light { 0.19 } else { 0.26 }
+                } else if p.is_light {
+                    0.14
+                } else {
+                    0.20
+                };
+                Rgba(ar, ag, ab, alpha)
             } else {
-                Rgba(ink, ink, ink, 0.08)
+                let alpha = if active_pressed {
+                    0.06
+                } else if active_hovered {
+                    0.13
+                } else {
+                    0.08
+                };
+                Rgba(ink, ink, ink, alpha)
             };
             if let Ok(pb) = solid_brush(rt, pill_bg) {
                 rt.FillRoundedRectangle(&pill, &pb);
@@ -1194,19 +1227,55 @@ pub fn draw_flyout(
 
             let lr = 26.0;
             let rr = p.width_dip - 26.0;
-            let rows = [
-                (lines[0], &ctx.fmt_fl_lyric_far, alphas[0], 185.0, 204.0),
-                (lines[1], &ctx.fmt_fl_lyric_dim, alphas[1], 205.0, 226.0),
-                (lines[2], &ctx.fmt_fl_lyric_active, alphas[2], 229.0, 257.0),
-                (lines[3], &ctx.fmt_fl_lyric_dim, alphas[3], 260.0, 281.0),
-                (lines[4], &ctx.fmt_fl_lyric_far, alphas[4], 282.0, 301.0),
+            let fmts = [
+                &ctx.fmt_fl_lyric_far,
+                &ctx.fmt_fl_lyric_dim,
+                &ctx.fmt_fl_lyric_active,
+                &ctx.fmt_fl_lyric_dim,
+                &ctx.fmt_fl_lyric_far,
             ];
-            for (text, fmt, alpha, top, bottom) in rows {
+            for slot in 0..5 {
+                let text = lines[slot];
+                let (top, bottom) = FLYOUT_LYRIC_ROWS[slot];
+                let is_non_empty = !text.trim().is_empty();
+                let is_pressed = p.press_lyric == Some(slot);
+                let is_hovered = p.hover_lyric == Some(slot);
+
+                if slot != 2 && is_non_empty && (is_pressed || is_hovered) {
+                    let row_rr = D2D1_ROUNDED_RECT {
+                        rect: flyout_lyric_row_rect(p.width_dip, slot),
+                        radiusX: 5.0,
+                        radiusY: 5.0,
+                    };
+                    let row_alpha = if is_pressed {
+                        if p.is_light { 0.09 } else { 0.07 }
+                    } else if p.is_light {
+                        0.06
+                    } else {
+                        0.09
+                    };
+                    if let Ok(rb) = solid_brush(rt, Rgba(ink, ink, ink, row_alpha)) {
+                        rt.FillRoundedRectangle(&row_rr, &rb);
+                    }
+                }
+
+                let text_alpha = if slot != 2 && is_non_empty {
+                    if is_pressed {
+                        alphas[slot].max(0.92)
+                    } else if is_hovered {
+                        alphas[slot].max(0.86)
+                    } else {
+                        alphas[slot]
+                    }
+                } else {
+                    alphas[slot]
+                };
+
                 draw_simple_text(
                     rt,
                     text,
-                    fmt,
-                    Rgba(ink, ink, ink, alpha),
+                    fmts[slot],
+                    Rgba(ink, ink, ink, text_alpha),
                     D2D_RECT_F {
                         left: lr,
                         top: top + offset_y,
@@ -1683,5 +1752,20 @@ mod tests {
         assert!(prev.right < play.left);
         assert!(play.right < next.left);
         assert!(next.right <= w);
+    }
+
+    #[test]
+    fn flyout_lyric_row_rects_non_overlapping() {
+        let rows: Vec<D2D_RECT_F> = (0..5).map(|i| flyout_lyric_row_rect(364.0, i)).collect();
+        for r in &rows {
+            assert_eq!(r.left, 16.0);
+            assert_eq!(r.right, 348.0);
+            assert!(r.top >= 178.0);
+            assert!(r.bottom <= 308.0);
+            assert!(r.top < r.bottom);
+        }
+        for i in 0..4 {
+            assert!(rows[i].bottom < rows[i + 1].top);
+        }
     }
 }

@@ -8,6 +8,7 @@ pub const WM_APP_TRACK_UPDATED: u32 = WM_APP + 10;
 pub const WM_APP_TIMELINE_UPDATED: u32 = WM_APP + 11;
 pub const WM_APP_LYRICS_UPDATED: u32 = WM_APP + 12;
 pub const WM_APP_UPDATE_CHANGED: u32 = WM_APP + 13;
+pub const WM_APP_SHOW_SETTINGS: u32 = WM_APP + 14;
 
 #[derive(Clone, Debug)]
 pub struct TrackInfo {

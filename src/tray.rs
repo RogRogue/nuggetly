@@ -13,8 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, GetCursorPos, PostMessageW, RegisterClassW, RegisterWindowMessageW,
     SetForegroundWindow, SetMenuDefaultItem, TrackPopupMenuEx, HICON, MF_CHECKED, MF_GRAYED,
     MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    WM_CONTEXTMENU, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 pub const CMD_LYRICS: u32 = 1;
@@ -102,10 +101,6 @@ impl TrayIcon {
 
     pub fn is_left_click(lparam: LPARAM) -> bool {
         (lparam.0 & 0xFFFF) as u32 == WM_LBUTTONUP
-    }
-
-    pub fn is_dblclick(lparam: LPARAM) -> bool {
-        (lparam.0 & 0xFFFF) as u32 == WM_LBUTTONDBLCLK
     }
 
     pub fn is_context_click(lparam: LPARAM) -> bool {

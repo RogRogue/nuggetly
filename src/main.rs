@@ -24,8 +24,8 @@ use settings_window::{OpenDropdown, SettingsAction, SettingsDrawParams, Settings
 use smtc::{start_smtc_service, SmtcCommand, SmtcHandle};
 use state::{
     create_preview_album_art, to_wide_null, AppEvent, LyricLine, SyncedLyrics, TrackInfo,
-    WM_APP_LYRICS_UPDATED, WM_APP_TIMELINE_UPDATED, WM_APP_TRACK_UPDATED, WM_APP_UPDATE_CHANGED,
-    WM_TRAY_ICON,
+    WM_APP_LYRICS_UPDATED, WM_APP_SHOW_SETTINGS, WM_APP_TIMELINE_UPDATED, WM_APP_TRACK_UPDATED,
+    WM_APP_UPDATE_CHANGED, WM_TRAY_ICON,
 };
 use updater::{start_updater_service, UpdateInfo, UpdateStatus, UpdaterHandle};
 use std::cell::RefCell;
@@ -45,8 +45,8 @@ use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, ScreenToClient,
-    HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
+    BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromRect, MonitorFromWindow,
+    ScreenToClient, HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Threading::CreateMutexW;
@@ -54,18 +54,19 @@ use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
+    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
 };
 use windows::Win32::UI::Shell::{
     SHAppBarMessage, ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETSTATE, ABM_GETTASKBARPOS,
     ABS_AUTOHIDE, APPBARDATA,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetClientRect, GetCursorPos, GetMessageW, GetWindowRect, IsIconic, IsZoomed,
-    KillTimer, LoadCursorW, PostQuitMessage, SetCursor, SetForegroundWindow, SetTimer,
-    SetWindowPos, ShowWindow, TranslateMessage, HTCLIENT, IDC_ARROW, IDC_HAND, IDC_IBEAM,
-    MA_NOACTIVATE, MINMAXINFO, MSG, NCCALCSIZE_PARAMS, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
-    SW_RESTORE, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_DPICHANGED,
+    DispatchMessageW, FindWindowW, GetClientRect, GetCursorPos, GetMessageW, GetWindowRect,
+    IsIconic, IsWindowVisible, IsZoomed, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage,
+    SetCursor, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, HTCLIENT,
+    IDC_ARROW, IDC_HAND, IDC_IBEAM, MA_NOACTIVATE, MINMAXINFO, MSG, NCCALCSIZE_PARAMS,
+    SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW, WA_INACTIVE, WM_ACTIVATE,
+    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DPICHANGED,
     WM_DPICHANGED_AFTERPARENT, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_GETOBJECT, WM_IME_NOTIFY,
     WM_IME_SETCONTEXT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT, WM_PAINT,
@@ -74,6 +75,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const WM_SYNCPAINT: u32 = 0x0088;
+const WM_NCUAHDRAWCAPTION: u32 = 0x00AE;
+const WM_NCUAHDRAWFRAME: u32 = 0x00AF;
 
 const TIMER_ANIM: usize = 1;
 const TIMER_LYRICS: usize = 2;
@@ -329,6 +333,10 @@ impl AppState {
                     .update_position(&self.ctx, cover_bytes, self.widget.client_x, has_strip);
             }
             let pos = self.current_position_ms();
+            let targets = self.current_flyout_lyric_targets();
+            if self.flyout.hover_lyric.is_some_and(|s| targets[s].is_none()) {
+                self.flyout.hover_lyric = None;
+            }
             let triplet = flyout_lyric_lines(
                 self.lyrics_enabled,
                 self.lyrics.as_deref(),
@@ -878,6 +886,25 @@ impl AppState {
         }
     }
 
+    fn current_flyout_lyric_targets(&self) -> [Option<i64>; 5] {
+        flyout_lyric_targets(
+            self.lyrics_enabled,
+            self.lyrics.as_deref(),
+            self.last_lyric_index,
+        )
+    }
+
+    fn seek_to_ms(&self, target_ms: i64) {
+        let clamped = if self.track.duration_ms > 0 {
+            target_ms.clamp(0, self.track.duration_ms)
+        } else {
+            target_ms.max(0)
+        };
+        if let Some(ref s) = self.smtc {
+            s.send(SmtcCommand::SeekMs(clamped));
+        }
+    }
+
     fn toggle_flyout(&mut self) {
         if self.flyout.visible {
             self.flyout.hide();
@@ -930,6 +957,32 @@ fn flyout_lyric_lines<'a>(
     ])
 }
 
+fn flyout_lyric_targets(
+    enabled: bool,
+    lyrics: Option<&SyncedLyrics>,
+    idx: i32,
+) -> [Option<i64>; 5] {
+    if !enabled {
+        return [None; 5];
+    }
+    let Some(lines) = lyrics.map(|l| &l.lines) else {
+        return [None; 5];
+    };
+    if lines.is_empty() {
+        return [None; 5];
+    }
+    std::array::from_fn(|slot| {
+        let line_idx = idx + (slot as i32 - 2);
+        if line_idx >= 0 && (line_idx as usize) < lines.len() {
+            let line = &lines[line_idx as usize];
+            if !line.text.trim().is_empty() {
+                return Some(line.time_ms);
+            }
+        }
+        None
+    })
+}
+
 fn find_next_non_empty(lines: &[LyricLine], start: usize) -> &str {
     let end = lines.len().min(start + 3);
     for line in &lines[start..end] {
@@ -970,6 +1023,9 @@ fn main() {
     let after_update = args
         .iter()
         .any(|a| a.eq_ignore_ascii_case("--after-update"));
+    let start_background = args
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case("--background"));
     let preview_settings = preview_settings_media
         || preview_settings_about
         || args.iter().any(|a| a.eq_ignore_ascii_case("--preview-settings"));
@@ -1001,6 +1057,14 @@ fn main() {
             }
         }
         if mutex_handle.is_none() {
+            if !after_update && !start_background && !preview_mode {
+                let cls = to_wide_null("NuggetlySettings");
+                if let Ok(existing) = FindWindowW(PCWSTR(cls.as_ptr()), PCWSTR::null()) {
+                    if !existing.0.is_null() {
+                        let _ = PostMessageW(existing, WM_APP_SHOW_SETTINGS, WPARAM(0), LPARAM(0));
+                    }
+                }
+            }
             return;
         }
         if !preview_mode {
@@ -1249,6 +1313,17 @@ fn main() {
         APP.with(|cell| {
             *cell.borrow_mut() = Some(state);
         });
+
+        if !preview_mode && !start_background && !after_update {
+            let init_hwnd = APP.with(|cell| {
+                cell.try_borrow_mut()
+                    .ok()
+                    .and_then(|mut b| b.as_mut().map(|s| s.prepare_open_settings_window()))
+            });
+            if let Some(shwnd) = init_hwnd {
+                present_settings_window(shwnd);
+            }
+        }
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
@@ -1570,7 +1645,8 @@ unsafe extern "system" fn flyout_wndproc(
                     app.flyout_tracking_mouse = true;
                 }
                 let (x, y) = mouse_xy_dip(lparam, app.flyout.scale);
-                if app.flyout.update_hover(x, y) {
+                let targets = app.current_flyout_lyric_targets();
+                if app.flyout.update_hover(x, y, &targets) {
                     app.render_all();
                 }
                 Some(LRESULT(0))
@@ -1613,6 +1689,11 @@ unsafe extern "system" fn flyout_wndproc(
                     point_in_rect(x, y, renderer::flyout_play_rect(FLYOUT_WIDTH_DIP));
                 app.flyout.press_next =
                     point_in_rect(x, y, renderer::flyout_next_rect(FLYOUT_WIDTH_DIP));
+                let targets = app.current_flyout_lyric_targets();
+                app.flyout.press_lyric = app
+                    .flyout
+                    .hit_lyric_slot(x, y, &targets)
+                    .and_then(|slot| targets[slot].map(|ms| (slot, ms)));
                 app.render_all();
                 Some(LRESULT(0))
             }
@@ -1621,6 +1702,7 @@ unsafe extern "system" fn flyout_wndproc(
                 let wp = app.flyout.press_prev;
                 let wpl = app.flyout.press_play;
                 let wn = app.flyout.press_next;
+                let wlyric = app.flyout.press_lyric.take();
                 app.flyout.press_prev = false;
                 app.flyout.press_play = false;
                 app.flyout.press_next = false;
@@ -1648,9 +1730,12 @@ unsafe extern "system" fn flyout_wndproc(
                 } else if let Some(ratio) = FlyoutWindow::hit_progress(x, y) {
                     if app.track.duration_ms > 0 {
                         let target_ms = (app.track.duration_ms as f64 * ratio as f64).round() as i64;
-                        if let Some(ref s) = app.smtc {
-                            s.send(SmtcCommand::SeekMs(target_ms));
-                        }
+                        app.seek_to_ms(target_ms);
+                    }
+                } else if let Some((slot, target_ms)) = wlyric {
+                    if point_in_rect(x, y, renderer::flyout_lyric_row_rect(FLYOUT_WIDTH_DIP, slot))
+                    {
+                        app.seek_to_ms(target_ms);
                     }
                 }
                 app.render_all();
@@ -1701,12 +1786,28 @@ unsafe fn maximized_work_area(hwnd: HWND, proposed: &RECT) -> Option<RECT> {
 }
 
 unsafe fn present_settings_window(shwnd: HWND) {
-    if IsIconic(shwnd).as_bool() {
+    let was_iconic = IsIconic(shwnd).as_bool();
+    let was_hidden = !IsWindowVisible(shwnd).as_bool();
+    let needs_backdrop_refresh = was_iconic || was_hidden;
+
+    if was_iconic {
         let _ = ShowWindow(shwnd, SW_RESTORE);
-    } else {
+    } else if was_hidden {
         let _ = ShowWindow(shwnd, SW_SHOW);
     }
     let _ = SetForegroundWindow(shwnd);
+
+    if needs_backdrop_refresh {
+        let is_light = APP.with(|cell| {
+            cell.try_borrow()
+                .ok()
+                .and_then(|b| b.as_ref().map(|a| a.is_light_theme))
+        });
+        if let Some(light) = is_light {
+            SettingsWindow::refresh_backdrop_hwnd(shwnd, light);
+        }
+    }
+
     APP.with(|cell| {
         if let Ok(mut borrow) = cell.try_borrow_mut() {
             if let Some(app) = borrow.as_mut() {
@@ -1724,6 +1825,7 @@ unsafe fn present_settings_window(shwnd: HWND) {
             }
         }
     });
+    let _ = InvalidateRect(shwnd, None, false);
 }
 
 unsafe extern "system" fn tray_wndproc(
@@ -1768,14 +1870,8 @@ unsafe extern "system" fn tray_wndproc(
         if msg == WM_TRAY_ICON {
             if TrayIcon::is_left_click(lparam) {
                 show_settings = Some(app.prepare_open_settings_window());
-                return Some(LRESULT(0));
             }
-            if TrayIcon::is_dblclick(lparam) {
-                if let Some(ref s) = app.smtc {
-                    s.send(SmtcCommand::FocusSpotify);
-                }
-                return Some(LRESULT(0));
-            }
+            return Some(LRESULT(0));
         } else if let Some(ref t) = app.tray {
             if t.taskbar_created_msg != 0 && msg == t.taskbar_created_msg {
                 t.re_add();
@@ -1808,8 +1904,44 @@ unsafe extern "system" fn settings_wndproc(
             }
             return LRESULT(0);
         }
-        WM_NCPAINT => return LRESULT(0),
-        WM_NCACTIVATE => return default_wndproc(hwnd, msg, wparam, LPARAM(-1)),
+        WM_APP_SHOW_SETTINGS => {
+            let shwnd = APP.with(|cell| {
+                cell.try_borrow_mut()
+                    .ok()
+                    .and_then(|mut b| b.as_mut().map(|a| a.prepare_open_settings_window()))
+            });
+            if let Some(h) = shwnd {
+                present_settings_window(h);
+            }
+            return LRESULT(0);
+        }
+        WM_NCPAINT | WM_SYNCPAINT | WM_NCUAHDRAWCAPTION | WM_NCUAHDRAWFRAME => return LRESULT(0),
+        WM_NCACTIVATE => {
+            if IsIconic(hwnd).as_bool() {
+                return default_wndproc(hwnd, msg, wparam, LPARAM(-1));
+            }
+            let _ = InvalidateRect(hwnd, None, false);
+            return LRESULT(1);
+        }
+        WM_NCHITTEST => {
+            let mut pt = POINT {
+                x: ((lparam.0 & 0xFFFF) as i16) as i32,
+                y: (((lparam.0 >> 16) & 0xFFFF) as i16) as i32,
+            };
+            let _ = ScreenToClient(hwnd, &mut pt);
+            let ht = APP
+                .with(|cell| {
+                    cell.try_borrow().ok().and_then(|b| {
+                        b.as_ref().map(|app| {
+                            let x = pt.x as f32 / app.settings_win.scale;
+                            let y = pt.y as f32 / app.settings_win.scale;
+                            app.settings_win.nc_hit_test(x, y)
+                        })
+                    })
+                })
+                .unwrap_or(HTCLIENT as isize);
+            return LRESULT(ht);
+        }
         WM_ERASEBKGND => return LRESULT(1),
         WM_GETMINMAXINFO => {
             let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
@@ -1899,16 +2031,6 @@ unsafe extern "system" fn settings_wndproc(
                 }
                 Some(LRESULT(0))
             }
-            WM_NCHITTEST => {
-                let mut pt = POINT {
-                    x: ((lparam.0 & 0xFFFF) as i16) as i32,
-                    y: (((lparam.0 >> 16) & 0xFFFF) as i16) as i32,
-                };
-                let _ = ScreenToClient(hwnd, &mut pt);
-                let x = pt.x as f32 / app.settings_win.scale;
-                let y = pt.y as f32 / app.settings_win.scale;
-                Some(LRESULT(app.settings_win.nc_hit_test(x, y)))
-            }
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
                 let hdc = BeginPaint(hwnd, &mut ps);
@@ -1949,7 +2071,13 @@ unsafe extern "system" fn settings_wndproc(
                 }
                 let x = ((lparam.0 & 0xFFFF) as i16) as f32 / app.settings_win.scale;
                 let y = (((lparam.0 >> 16) & 0xFFFF) as i16) as f32 / app.settings_win.scale;
-                if app.settings_win.update_hover(
+                if app.settings_win.scrollbar_dragging {
+                    app.settings_win.update_scrollbar_drag(y);
+                    app.redraw_settings();
+                    return Some(LRESULT(0));
+                }
+                let sb_changed = app.settings_win.update_scrollbar_hover(x, y);
+                let hv_changed = app.settings_win.update_hover(
                     x,
                     y,
                     app.filter_enabled,
@@ -1958,7 +2086,8 @@ unsafe extern "system" fn settings_wndproc(
                     &app.allowed_apps,
                     &app.blocked_apps,
                     &app.update_status,
-                ) {
+                );
+                if sb_changed || hv_changed {
                     app.redraw_settings();
                 }
                 Some(LRESULT(0))
@@ -1970,12 +2099,24 @@ unsafe extern "system" fn settings_wndproc(
                 }
                 Some(LRESULT(0))
             }
+            WM_CAPTURECHANGED => {
+                if app.settings_win.end_scrollbar_drag() {
+                    app.redraw_settings();
+                }
+                Some(LRESULT(0))
+            }
             WM_SETCURSOR => {
                 if (lparam.0 & 0xFFFF) as u32 == HTCLIENT {
-                    let id = match app.settings_win.hover_action.as_ref() {
-                        Some(SettingsAction::FocusCustomInput) => IDC_IBEAM,
-                        Some(a) if !a.is_caption_button() => IDC_HAND,
-                        _ => IDC_ARROW,
+                    let id = if app.settings_win.scrollbar_hover
+                        || app.settings_win.scrollbar_dragging
+                    {
+                        IDC_HAND
+                    } else {
+                        match app.settings_win.hover_action.as_ref() {
+                            Some(SettingsAction::FocusCustomInput) => IDC_IBEAM,
+                            Some(a) if !a.is_caption_button() => IDC_HAND,
+                            _ => IDC_ARROW,
+                        }
                     };
                     if let Ok(cur) = LoadCursorW(None, id) {
                         let _ = SetCursor(cur);
@@ -1987,6 +2128,11 @@ unsafe extern "system" fn settings_wndproc(
             WM_LBUTTONDOWN => {
                 let x = ((lparam.0 & 0xFFFF) as i16) as f32 / app.settings_win.scale;
                 let y = (((lparam.0 >> 16) & 0xFFFF) as i16) as f32 / app.settings_win.scale;
+                if app.settings_win.begin_scrollbar_drag(x, y) {
+                    let _ = SetCapture(hwnd);
+                    app.redraw_settings();
+                    return Some(LRESULT(0));
+                }
                 let hit = app.settings_win.hit_test(
                     x,
                     y,
@@ -2009,6 +2155,11 @@ unsafe extern "system" fn settings_wndproc(
                 Some(LRESULT(0))
             }
             WM_LBUTTONUP => {
+                if app.settings_win.end_scrollbar_drag() {
+                    let _ = ReleaseCapture();
+                    app.redraw_settings();
+                    return Some(LRESULT(0));
+                }
                 let x = ((lparam.0 & 0xFFFF) as i16) as f32 / app.settings_win.scale;
                 let y = (((lparam.0 >> 16) & 0xFFFF) as i16) as f32 / app.settings_win.scale;
                 let pressed = app.settings_win.pressed_action.take();
@@ -2078,6 +2229,50 @@ mod tests {
         assert_eq!(
             flyout_lyric_lines(true, Some(&lyrics), -1),
             Some(["", "", "♪", "a", "b"])
+        );
+    }
+
+    #[test]
+    fn flyout_lyric_targets_windows() {
+        let lyrics = sample_lyrics();
+        assert_eq!(flyout_lyric_targets(false, Some(&lyrics), 2), [None; 5]);
+        assert_eq!(flyout_lyric_targets(true, None, 2), [None; 5]);
+        assert_eq!(
+            flyout_lyric_targets(true, Some(&lyrics), -1),
+            [None, None, None, Some(0), Some(1000)]
+        );
+        assert_eq!(
+            flyout_lyric_targets(true, Some(&lyrics), 0),
+            [None, None, Some(0), Some(1000), Some(2000)]
+        );
+        assert_eq!(
+            flyout_lyric_targets(true, Some(&lyrics), 2),
+            [Some(0), Some(1000), Some(2000), Some(3000), Some(4000)]
+        );
+        assert_eq!(
+            flyout_lyric_targets(true, Some(&lyrics), 4),
+            [Some(2000), Some(3000), Some(4000), None, None]
+        );
+
+        let with_blank = SyncedLyrics {
+            lines: vec![
+                LyricLine {
+                    time_ms: 0,
+                    text: "first".into(),
+                },
+                LyricLine {
+                    time_ms: 1500,
+                    text: "   ".into(),
+                },
+                LyricLine {
+                    time_ms: 3000,
+                    text: "third".into(),
+                },
+            ],
+        };
+        assert_eq!(
+            flyout_lyric_targets(true, Some(&with_blank), 1),
+            [None, Some(0), None, Some(3000), None]
         );
     }
 

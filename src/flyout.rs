@@ -1,7 +1,7 @@
 use crate::renderer::{
-    draw_flyout, flyout_cover_rect, flyout_next_rect, flyout_play_rect, flyout_prev_rect,
-    flyout_progress_hit_rect, point_in_rect, FlyoutDrawParams, LayeredSurface, MarqueeState,
-    RenderContext,
+    draw_flyout, flyout_cover_rect, flyout_lyric_row_rect, flyout_next_rect, flyout_play_rect,
+    flyout_prev_rect, flyout_progress_hit_rect, point_in_rect, FlyoutDrawParams, LayeredSurface,
+    MarqueeState, RenderContext,
 };
 use crate::state::to_wide_null;
 use std::ffi::c_void;
@@ -63,6 +63,8 @@ pub struct FlyoutWindow {
     pub press_play: bool,
     pub hover_next: bool,
     pub press_next: bool,
+    pub hover_lyric: Option<usize>,
+    pub press_lyric: Option<(usize, i64)>,
     pub title_marquee: MarqueeState,
     pub keep_open_preview: bool,
 }
@@ -141,6 +143,8 @@ impl FlyoutWindow {
                 press_play: false,
                 hover_next: false,
                 press_next: false,
+                hover_lyric: None,
+                press_lyric: None,
                 title_marquee: MarqueeState::default(),
                 keep_open_preview,
             })
@@ -231,6 +235,8 @@ impl FlyoutWindow {
         self.press_play = false;
         self.hover_next = false;
         self.press_next = false;
+        self.hover_lyric = None;
+        self.press_lyric = None;
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
@@ -302,6 +308,8 @@ impl FlyoutWindow {
                 accent_rgb,
                 flyout_lyrics,
                 lyric_transition,
+                hover_lyric: self.hover_lyric,
+                press_lyric: self.press_lyric.map(|(slot, _)| slot),
             },
         );
         anim |= lyric_anim_active;
@@ -332,22 +340,44 @@ impl FlyoutWindow {
         anim
     }
 
-    pub fn update_hover(&mut self, x_dip: f32, y_dip: f32) -> bool {
+    pub fn hit_lyric_slot(
+        &self,
+        x_dip: f32,
+        y_dip: f32,
+        lyric_targets: &[Option<i64>; 5],
+    ) -> Option<usize> {
+        if self.height_dip <= FLYOUT_HEIGHT_DIP {
+            return None;
+        }
+        for (slot, target) in lyric_targets.iter().enumerate() {
+            if target.is_some()
+                && point_in_rect(x_dip, y_dip, flyout_lyric_row_rect(FLYOUT_WIDTH_DIP, slot))
+            {
+                return Some(slot);
+            }
+        }
+        None
+    }
+
+    pub fn update_hover(&mut self, x_dip: f32, y_dip: f32, lyric_targets: &[Option<i64>; 5]) -> bool {
         let hp = point_in_rect(x_dip, y_dip, flyout_progress_hit_rect(FLYOUT_WIDTH_DIP));
         let hprev = point_in_rect(x_dip, y_dip, flyout_prev_rect(FLYOUT_WIDTH_DIP));
         let hplay = point_in_rect(x_dip, y_dip, flyout_play_rect(FLYOUT_WIDTH_DIP));
         let hnext = point_in_rect(x_dip, y_dip, flyout_next_rect(FLYOUT_WIDTH_DIP));
+        let hlyric = self.hit_lyric_slot(x_dip, y_dip, lyric_targets);
 
         let changed = hp != self.hover_progress
             || hprev != self.hover_prev
             || hplay != self.hover_play
-            || hnext != self.hover_next;
+            || hnext != self.hover_next
+            || hlyric != self.hover_lyric;
 
         self.hover_progress = hp;
         self.hover_cover = Self::hit_cover(x_dip, y_dip);
         self.hover_prev = hprev;
         self.hover_play = hplay;
         self.hover_next = hnext;
+        self.hover_lyric = hlyric;
         changed
     }
 
@@ -357,6 +387,7 @@ impl FlyoutWindow {
             || self.hover_prev
             || self.hover_play
             || self.hover_next
+            || self.hover_lyric.is_some()
     }
 
     pub fn clear_hover(&mut self) -> bool {
@@ -366,7 +397,9 @@ impl FlyoutWindow {
             || self.hover_play
             || self.press_play
             || self.hover_next
-            || self.press_next;
+            || self.press_next
+            || self.hover_lyric.is_some()
+            || self.press_lyric.is_some();
         self.hover_progress = false;
         self.hover_cover = false;
         self.hover_prev = false;
@@ -375,6 +408,8 @@ impl FlyoutWindow {
         self.press_play = false;
         self.hover_next = false;
         self.press_next = false;
+        self.hover_lyric = None;
+        self.press_lyric = None;
         changed
     }
 

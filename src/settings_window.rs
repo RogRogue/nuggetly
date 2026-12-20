@@ -10,7 +10,7 @@ use crate::state::to_wide_null;
 use crate::updater::{self, UpdateErrorKind, UpdateStatus};
 use std::collections::HashMap;
 use std::time::Instant;
-use windows::core::PCWSTR;
+use windows::core::{s, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -27,12 +27,12 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_RANGE,
 };
 use windows::Win32::Graphics::Dwm::{
-    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWINDOWATTRIBUTE,
+    DwmExtendFrameIntoClientArea, DwmFlush, DwmSetWindowAttribute, DWMWINDOWATTRIBUTE,
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{GetDC, ReleaseDC, HDC};
 use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL};
@@ -56,6 +56,7 @@ const DOCK_EXPLORER_32_BGRA: &[u8] = include_bytes!("../assets/dock_explorer_32.
 const DOCK_SPOTIFY_32_BGRA: &[u8] = include_bytes!("../assets/dock_spotify_32.bgra");
 
 const DWMWA_SYSTEMBACKDROP_TYPE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(38);
+const DWMSBT_NONE: i32 = 1;
 const DWMSBT_TABBEDWINDOW: i32 = 4; // Official Windows 11 Mica Alt
 
 const TITLEBAR_H: f32 = 48.0;
@@ -291,6 +292,9 @@ pub struct SettingsWindow {
     pub scroll_y: f32,
     pub target_scroll_y: f32,
     content_height: f32,
+    pub scrollbar_dragging: bool,
+    scrollbar_drag_grab_y: f32,
+    pub scrollbar_hover: bool,
 
     // Smooth Fluent 2 animation states
     last_frame: Instant,
@@ -366,6 +370,8 @@ impl SettingsWindow {
                 hinst,
                 None,
             )?;
+
+            disable_nc_theme_drawing(hwnd);
 
             let dark: i32 = 1;
             let _ = DwmSetWindowAttribute(
@@ -451,6 +457,9 @@ impl SettingsWindow {
                 scroll_y: 0.0,
                 target_scroll_y: 0.0,
                 content_height: 0.0,
+                scrollbar_dragging: false,
+                scrollbar_drag_grab_y: 0.0,
+                scrollbar_hover: false,
                 last_frame: Instant::now(),
                 active_t: 1.0,
                 open_anim: None,
@@ -506,14 +515,58 @@ impl SettingsWindow {
     }
 
     pub fn set_light_theme(&self, is_light: bool) {
+        self.refresh_backdrop(is_light);
+    }
+
+    pub fn refresh_backdrop(&self, is_light: bool) {
+        Self::refresh_backdrop_hwnd(self.hwnd, is_light);
+    }
+
+    pub fn refresh_backdrop_hwnd(hwnd: HWND, is_light: bool) {
         let dark: i32 = if is_light { 0 } else { 1 };
         unsafe {
             let _ = DwmSetWindowAttribute(
-                self.hwnd,
+                hwnd,
                 DWMWA_USE_IMMERSIVE_DARK_MODE,
                 &dark as *const i32 as *const _,
                 std::mem::size_of::<i32>() as u32,
             );
+            let corner: i32 = DWMWCP_ROUND.0;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &corner as *const i32 as *const _,
+                std::mem::size_of::<i32>() as u32,
+            );
+            let margins = MARGINS {
+                cxLeftWidth: -1,
+                cxRightWidth: -1,
+                cyTopHeight: -1,
+                cyBottomHeight: -1,
+            };
+            let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+            // Toggle NONE -> DwmFlush -> TABBEDWINDOW so Windows 11 DWM re-binds Mica Alt
+            // after SW_HIDE -> SW_SHOW instead of leaving a flat inactive fallback cached.
+            let none: i32 = DWMSBT_NONE;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                &none as *const i32 as *const _,
+                std::mem::size_of::<i32>() as u32,
+            );
+            let _ = DwmFlush();
+            let mica_alt: i32 = DWMSBT_TABBEDWINDOW;
+            if DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                &mica_alt as *const i32 as *const _,
+                std::mem::size_of::<i32>() as u32,
+            )
+            .is_err()
+            {
+                enable_blur_behind(hwnd);
+            }
+            let _ = DwmFlush();
         }
     }
 
@@ -646,6 +699,8 @@ impl SettingsWindow {
         self.input_focused = false;
         self.hover_action = None;
         self.pressed_action = None;
+        self.scrollbar_dragging = false;
+        self.scrollbar_hover = false;
         self.hover_vals.clear();
         self.press_vals.clear();
         self.hwnd
@@ -672,6 +727,8 @@ impl SettingsWindow {
             self.active_tab = next;
             self.scroll_y = 0.0;
             self.target_scroll_y = 0.0;
+            self.scrollbar_dragging = false;
+            self.scrollbar_hover = false;
             self.last_frame = Instant::now();
         }
     }
@@ -732,15 +789,120 @@ impl SettingsWindow {
     }
 
     pub fn handle_wheel(&mut self, delta: i32) {
-        let step = (delta as f32 / 120.0) * 48.0;
+        let step = (delta as f32 / 120.0) * 64.0;
         self.target_scroll_y -= step;
         self.clamp_scroll();
         self.last_frame = Instant::now();
     }
 
     fn max_scroll(&self) -> f32 {
-        let viewport = (self.height_dip - TITLEBAR_H).max(1.0);
-        (self.content_height - viewport).max(0.0)
+        (self.content_height - self.height_dip).max(0.0)
+    }
+
+    pub fn scrollbar_geom(&self) -> Option<(D2D_RECT_F, D2D_RECT_F)> {
+        let max_s = self.max_scroll();
+        if max_s <= 1.0 {
+            return None;
+        }
+        let w = self.width_dip;
+        let h = self.height_dip;
+        let track_top = TITLEBAR_H + 6.0;
+        let track_bot = (h - 6.0).max(track_top + 40.0);
+        let track_h = (track_bot - track_top).max(1.0);
+        let vp_h = (h - TITLEBAR_H).max(1.0);
+        let ratio = (vp_h / self.content_height.max(1.0)).clamp(0.15, 0.95);
+        let thumb_h = (track_h * ratio).max(28.0).min(track_h);
+        let scroll_frac = (self.scroll_y / max_s).clamp(0.0, 1.0);
+        let thumb_y = track_top + scroll_frac * (track_h - thumb_h);
+        // Track strictly inside HTCLIENT (outside the 6px HTRIGHT resize edge)
+        let track = D2D_RECT_F {
+            left: w - 18.0,
+            top: track_top,
+            right: w - 6.5,
+            bottom: track_bot,
+        };
+        let thumb_w = if self.scrollbar_hover || self.scrollbar_dragging {
+            6.0
+        } else {
+            4.0
+        };
+        let thumb_cx = w - 10.5;
+        let thumb = D2D_RECT_F {
+            left: thumb_cx - thumb_w * 0.5,
+            top: thumb_y,
+            right: thumb_cx + thumb_w * 0.5,
+            bottom: thumb_y + thumb_h,
+        };
+        Some((track, thumb))
+    }
+
+    pub fn begin_scrollbar_drag(&mut self, x: f32, y: f32) -> bool {
+        let Some((track, thumb)) = self.scrollbar_geom() else {
+            return false;
+        };
+        if !point_in_rect(x, y, track) {
+            return false;
+        }
+        let thumb_h = thumb.bottom - thumb.top;
+        let track_h = (track.bottom - track.top - thumb_h).max(1.0);
+        let max_s = self.max_scroll();
+        if y >= thumb.top && y <= thumb.bottom {
+            self.scrollbar_dragging = true;
+            self.scrollbar_drag_grab_y = y - thumb.top;
+        } else {
+            let new_top = (y - thumb_h * 0.5 - track.top).clamp(0.0, track_h);
+            let frac = new_top / track_h;
+            self.scroll_y = frac * max_s;
+            self.target_scroll_y = self.scroll_y;
+            self.scrollbar_dragging = true;
+            self.scrollbar_drag_grab_y = thumb_h * 0.5;
+        }
+        self.scrollbar_hover = true;
+        self.last_frame = Instant::now();
+        true
+    }
+
+    pub fn update_scrollbar_drag(&mut self, y: f32) -> bool {
+        if !self.scrollbar_dragging {
+            return false;
+        }
+        let Some((track, thumb)) = self.scrollbar_geom() else {
+            self.scrollbar_dragging = false;
+            return false;
+        };
+        let thumb_h = thumb.bottom - thumb.top;
+        let track_h = (track.bottom - track.top - thumb_h).max(1.0);
+        let max_s = self.max_scroll();
+        let new_top = (y - self.scrollbar_drag_grab_y - track.top).clamp(0.0, track_h);
+        let frac = new_top / track_h;
+        self.scroll_y = frac * max_s;
+        self.target_scroll_y = self.scroll_y;
+        self.last_frame = Instant::now();
+        true
+    }
+
+    pub fn end_scrollbar_drag(&mut self) -> bool {
+        if self.scrollbar_dragging {
+            self.scrollbar_dragging = false;
+            self.last_frame = Instant::now();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn update_scrollbar_hover(&mut self, x: f32, y: f32) -> bool {
+        let next = self
+            .scrollbar_geom()
+            .map(|(track, _)| point_in_rect(x, y, track))
+            .unwrap_or(false);
+        if next != self.scrollbar_hover {
+            self.scrollbar_hover = next;
+            self.last_frame = Instant::now();
+            true
+        } else {
+            false
+        }
     }
 
     fn clamp_scroll(&mut self) {
@@ -770,6 +932,10 @@ impl SettingsWindow {
         const VK_BACK: u16 = 0x08;
         const VK_RETURN: u16 = 0x0D;
         const VK_ESCAPE: u16 = 0x1B;
+        const VK_PRIOR: u16 = 0x21;
+        const VK_NEXT: u16 = 0x22;
+        const VK_UP: u16 = 0x26;
+        const VK_DOWN: u16 = 0x28;
         const VK_V: u16 = 0x56;
         let ctrl_down = unsafe { (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 };
 
@@ -812,6 +978,30 @@ impl SettingsWindow {
             }
             VK_RETURN if self.input_focused && self.active_tab == SettingsTab::Media => {
                 Some(SettingsAction::AddCustomApp)
+            }
+            VK_UP if !self.input_focused => {
+                self.target_scroll_y -= 48.0;
+                self.clamp_scroll();
+                self.last_frame = Instant::now();
+                None
+            }
+            VK_DOWN if !self.input_focused => {
+                self.target_scroll_y += 48.0;
+                self.clamp_scroll();
+                self.last_frame = Instant::now();
+                None
+            }
+            VK_PRIOR if !self.input_focused => {
+                self.target_scroll_y -= 200.0;
+                self.clamp_scroll();
+                self.last_frame = Instant::now();
+                None
+            }
+            VK_NEXT if !self.input_focused => {
+                self.target_scroll_y += 200.0;
+                self.clamp_scroll();
+                self.last_frame = Instant::now();
+                None
             }
             _ => None,
         }
@@ -1007,7 +1197,8 @@ impl SettingsWindow {
     }
 
     pub fn clear_hover(&mut self) -> bool {
-        let changed = self.hover_action.take().is_some();
+        let changed = self.hover_action.take().is_some() || self.scrollbar_hover;
+        self.scrollbar_hover = false;
         self.pressed_action = None;
         if changed {
             self.last_frame = Instant::now();
@@ -1801,27 +1992,24 @@ fn draw_settings(
             rt.PopLayer();
         }
 
-        // Slim Fluent scrollbar thumb when content overflows
-        let max_s = win.max_scroll();
-        if max_s > 1.0 {
-            let vp_h = (h - TITLEBAR_H - 12.0).max(40.0);
-            let ratio = (vp_h / win.content_height.max(1.0)).clamp(0.15, 0.95);
-            let thumb_h = (vp_h * ratio).max(28.0);
-            let scroll_frac = (win.scroll_y / max_s).clamp(0.0, 1.0);
-            let thumb_y = TITLEBAR_H + 6.0 + scroll_frac * (vp_h - thumb_h);
+        // Interactive Fluent scrollbar thumb when content overflows
+        if let Some((_track, thumb_r)) = win.scrollbar_geom() {
+            let rad = (thumb_r.right - thumb_r.left) * 0.5;
             let thumb = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: w - 7.0,
-                    top: thumb_y,
-                    right: w - 3.5,
-                    bottom: thumb_y + thumb_h,
-                },
-                radiusX: 1.75,
-                radiusY: 1.75,
+                rect: thumb_r,
+                radiusX: rad,
+                radiusY: rad,
+            };
+            let alpha = if win.scrollbar_dragging {
+                0.62
+            } else if win.scrollbar_hover {
+                0.48
+            } else {
+                0.30
             };
             if let Ok(sb) = solid_brush(
                 rt,
-                Rgba(theme.ink_primary, theme.ink_primary, theme.ink_primary, 0.28),
+                Rgba(theme.ink_primary, theme.ink_primary, theme.ink_primary, alpha),
             ) {
                 rt.FillRoundedRectangle(&thumb, &sb);
             }
@@ -3754,7 +3942,11 @@ fn draw_update_card(
             UpdateStatus::Idle => (
                 "\u{E895}",
                 s.update_title_idle.to_string(),
-                format!("v{current_ver} · {}{last_str}", s.update_desc_daily),
+                if last_str.is_empty() {
+                    format!("v{current_ver} · {}", s.update_desc_daily)
+                } else {
+                    format!("v{current_ver}{last_str}")
+                },
                 None,
             ),
             UpdateStatus::Checking => (
@@ -4030,6 +4222,38 @@ fn read_clipboard_text(hwnd: HWND) -> Option<String> {
         }
         let _ = CloseClipboard();
         out
+    }
+}
+
+pub(crate) fn disable_nc_theme_drawing(hwnd: HWND) {
+    #[repr(C)]
+    struct WtaOptions {
+        flags: u32,
+        mask: u32,
+    }
+    type SetWtaFn = unsafe extern "system" fn(HWND, u32, *const WtaOptions, u32) -> i32;
+    const WTA_NONCLIENT: u32 = 1;
+    // WTNCA_NODRAWCAPTION | WTNCA_NODRAWICON | WTNCA_NOSYSMENU | WTNCA_NOMIRRORHELP
+    const WTNCA_ALL: u32 = 0x0F;
+
+    unsafe {
+        let uxtheme = to_wide_null("uxtheme.dll");
+        let Ok(hmod) = LoadLibraryW(PCWSTR(uxtheme.as_ptr())) else {
+            return;
+        };
+        if let Some(proc_fn) = GetProcAddress(hmod, s!("SetWindowThemeAttribute")) {
+            let func: SetWtaFn = std::mem::transmute(proc_fn);
+            let opts = WtaOptions {
+                flags: WTNCA_ALL,
+                mask: WTNCA_ALL,
+            };
+            let _ = func(
+                hwnd,
+                WTA_NONCLIENT,
+                &opts,
+                std::mem::size_of::<WtaOptions>() as u32,
+            );
+        }
     }
 }
 

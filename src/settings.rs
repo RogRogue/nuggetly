@@ -765,7 +765,7 @@ pub fn set_startup_enabled(enabled: bool) {
         let name = to_wide_null(RUN_VALUE);
         if enabled {
             if let Ok(exe) = std::env::current_exe() {
-                let cmd = format!("\"{}\"", exe.to_string_lossy());
+                let cmd = format!("\"{}\" --background", exe.to_string_lossy());
                 let wide = to_wide_null(&cmd);
                 let bytes = std::slice::from_raw_parts(
                     wide.as_ptr() as *const u8,
