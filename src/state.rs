@@ -7,6 +7,7 @@ pub const WM_TRAY_ICON: u32 = WM_APP + 1;
 pub const WM_APP_TRACK_UPDATED: u32 = WM_APP + 10;
 pub const WM_APP_TIMELINE_UPDATED: u32 = WM_APP + 11;
 pub const WM_APP_LYRICS_UPDATED: u32 = WM_APP + 12;
+pub const WM_APP_UPDATE_CHANGED: u32 = WM_APP + 13;
 
 #[derive(Clone, Debug)]
 pub struct TrackInfo {
@@ -84,6 +85,14 @@ pub enum AppEvent {
         lyrics: Option<Arc<SyncedLyrics>>,
     },
     SessionsDiscovered(Vec<String>),
+    UpdateStatusChanged {
+        status: crate::updater::UpdateStatus,
+        last_check_unix: Option<u64>,
+        manual: bool,
+    },
+    UpdateReadyToRestart {
+        exe_path: std::path::PathBuf,
+    },
 }
 
 pub fn format_time_ms(ms: i64) -> String {

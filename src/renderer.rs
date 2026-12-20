@@ -507,6 +507,9 @@ pub struct TaskbarDrawParams<'a> {
     pub bottom_is_instrumental: bool,
     pub is_playing: bool,
     pub hover_alpha: f32,
+    pub show_controls: bool,
+    pub hover_prev: bool,
+    pub press_prev: bool,
     pub hover_play: bool,
     pub press_play: bool,
     pub hover_next: bool,
@@ -586,7 +589,11 @@ pub fn draw_taskbar_widget(
 
         // Text viewport between cover and buttons
         let text_left = 49.0;
-        let text_right = p.width_dip - 71.0;
+        let text_right = if p.show_controls {
+            p.width_dip - 101.0
+        } else {
+            p.width_dip - 12.0
+        };
         let text_width = (text_right - text_left).max(10.0);
 
         // Top line: Title (or Title · Artist in lyrics mode)
@@ -722,38 +729,65 @@ pub fn draw_taskbar_widget(
             needs_anim |= bottom_anim;
         }
 
-        // Play / Pause button (28x28)
-        let play_rect = taskbar_play_rect(p.width_dip, p.height_dip);
-        draw_icon_button(
-            rt,
-            play_rect,
-            4.0,
-            if p.is_playing { "\u{E769}" } else { "\u{E768}" },
-            &ctx.fmt_tb_icon,
-            p.hover_play,
-            p.press_play,
-            false,
-            ink,
-        );
+        if p.show_controls {
+            // Previous button (28x28)
+            let prev_rect = taskbar_prev_rect(p.width_dip, p.height_dip);
+            draw_icon_button(
+                rt,
+                prev_rect,
+                4.0,
+                "\u{E892}",
+                &ctx.fmt_tb_icon,
+                p.hover_prev,
+                p.press_prev,
+                false,
+                ink,
+            );
 
-        // Next button (28x28)
-        let next_rect = taskbar_next_rect(p.width_dip, p.height_dip);
-        draw_icon_button(
-            rt,
-            next_rect,
-            4.0,
-            "\u{E893}",
-            &ctx.fmt_tb_icon,
-            p.hover_next,
-            p.press_next,
-            false,
-            ink,
-        );
+            // Play / Pause button (28x28)
+            let play_rect = taskbar_play_rect(p.width_dip, p.height_dip);
+            draw_icon_button(
+                rt,
+                play_rect,
+                4.0,
+                if p.is_playing { "\u{E769}" } else { "\u{E768}" },
+                &ctx.fmt_tb_icon,
+                p.hover_play,
+                p.press_play,
+                false,
+                ink,
+            );
+
+            // Next button (28x28)
+            let next_rect = taskbar_next_rect(p.width_dip, p.height_dip);
+            draw_icon_button(
+                rt,
+                next_rect,
+                4.0,
+                "\u{E893}",
+                &ctx.fmt_tb_icon,
+                p.hover_next,
+                p.press_next,
+                false,
+                ink,
+            );
+        }
 
         let _ = rt.EndDraw(None, None);
     }
 
     needs_anim
+}
+
+pub fn taskbar_prev_rect(width_dip: f32, height_dip: f32) -> D2D_RECT_F {
+    let left = width_dip - 93.0;
+    let top = (height_dip - 28.0) * 0.5;
+    D2D_RECT_F {
+        left,
+        top,
+        right: left + 28.0,
+        bottom: top + 28.0,
+    }
 }
 
 pub fn taskbar_play_rect(width_dip: f32, height_dip: f32) -> D2D_RECT_F {
@@ -1625,4 +1659,29 @@ fn set_ellipsis(dw: &IDWriteFactory, fmt: &IDWriteTextFormat) {
 
 pub fn point_in_rect(x: f32, y: f32, r: D2D_RECT_F) -> bool {
     x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn taskbar_button_rects_layout() {
+        let w = 316.0;
+        let h = 40.0;
+        let prev = taskbar_prev_rect(w, h);
+        let play = taskbar_play_rect(w, h);
+        let next = taskbar_next_rect(w, h);
+
+        assert!((prev.right - prev.left - 28.0).abs() < 1e-4);
+        assert!((play.right - play.left - 28.0).abs() < 1e-4);
+        assert!((next.right - next.left - 28.0).abs() < 1e-4);
+        assert!((prev.bottom - prev.top - 28.0).abs() < 1e-4);
+        assert!((play.bottom - play.top - 28.0).abs() < 1e-4);
+        assert!((next.bottom - next.top - 28.0).abs() < 1e-4);
+
+        assert!(prev.right < play.left);
+        assert!(play.right < next.left);
+        assert!(next.right <= w);
+    }
 }

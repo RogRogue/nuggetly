@@ -7,6 +7,7 @@ use crate::renderer::{
 };
 use crate::settings::{display_app_name, AppLanguage, FilterMode, WidgetPosition};
 use crate::state::to_wide_null;
+use crate::updater::{self, UpdateErrorKind, UpdateStatus};
 use std::collections::HashMap;
 use std::time::Instant;
 use windows::core::PCWSTR;
@@ -46,7 +47,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 pub const SETTINGS_INIT_W_DIP: f32 = 840.0;
-pub const SETTINGS_INIT_H_DIP: f32 = 620.0;
+pub const SETTINGS_INIT_H_DIP: f32 = 668.0;
 pub const SETTINGS_MIN_W_DIP: f32 = 600.0;
 pub const SETTINGS_MIN_H_DIP: f32 = 440.0;
 
@@ -112,6 +113,7 @@ pub enum SettingsAction {
     SelectTab(SettingsTab),
     ToggleDropdown(OpenDropdown),
     ToggleLyrics,
+    ToggleControls,
     SetPosition(WidgetPosition),
     SetLanguage(AppLanguage),
     ToggleStartup,
@@ -124,8 +126,9 @@ pub enum SettingsAction {
     FocusCustomInput,
     ClearCustomInput,
     AddCustomApp,
+    CheckForUpdates,
+    InstallUpdate,
     Refresh,
-    OpenSpotify,
     Exit,
 }
 
@@ -140,6 +143,7 @@ impl SettingsAction {
 
 pub struct SettingsDrawParams<'a> {
     pub show_lyrics: bool,
+    pub show_controls: bool,
     pub position: WidgetPosition,
     pub language: AppLanguage,
     pub startup: bool,
@@ -153,6 +157,8 @@ pub struct SettingsDrawParams<'a> {
     pub track_title: &'a str,
     pub track_artist: &'a str,
     pub track_active: bool,
+    pub update_status: &'a UpdateStatus,
+    pub last_update_check: Option<u64>,
 }
 
 impl<'a> SettingsDrawParams<'a> {
@@ -295,6 +301,8 @@ pub struct SettingsWindow {
     pane_anim: Option<(Instant, bool)>,
     lyrics_pos: f32,
     lyrics_anim: Option<(Instant, bool)>,
+    controls_pos: f32,
+    controls_anim: Option<(Instant, bool)>,
     startup_pos: f32,
     startup_anim: Option<(Instant, bool)>,
     filter_enabled_pos: f32,
@@ -305,6 +313,8 @@ pub struct SettingsWindow {
     preview_pos_anim: Option<(Instant, bool)>,
     preview_lyrics_t: f32,
     preview_lyrics_anim: Option<(Instant, bool)>,
+    preview_controls_t: f32,
+    preview_controls_anim: Option<(Instant, bool)>,
     dropdown_anim: Option<Instant>,
     closing_dropdown: Option<(OpenDropdown, Instant)>,
     focus_bar_t: f32,
@@ -449,6 +459,8 @@ impl SettingsWindow {
                 pane_anim: None,
                 lyrics_pos: 1.0,
                 lyrics_anim: None,
+                controls_pos: 1.0,
+                controls_anim: None,
                 startup_pos: 0.0,
                 startup_anim: None,
                 filter_enabled_pos: 1.0,
@@ -459,6 +471,8 @@ impl SettingsWindow {
                 preview_pos_anim: None,
                 preview_lyrics_t: 1.0,
                 preview_lyrics_anim: None,
+                preview_controls_t: 1.0,
+                preview_controls_anim: None,
                 dropdown_anim: None,
                 closing_dropdown: None,
                 focus_bar_t: 0.0,
@@ -474,6 +488,8 @@ impl SettingsWindow {
             || self.tab_anim.is_some()
             || self.pane_anim.is_some()
             || self.lyrics_anim.is_some()
+            || self.controls_anim.is_some()
+            || self.preview_controls_anim.is_some()
             || self.startup_anim.is_some()
             || self.filter_enabled_anim.is_some()
             || self.expander_anim.is_some()
@@ -512,14 +528,17 @@ impl SettingsWindow {
     pub fn sync_initial_state(
         &mut self,
         lyrics: bool,
+        controls: bool,
         startup: bool,
         pos: WidgetPosition,
         filter_enabled: bool,
     ) {
         self.lyrics_pos = if lyrics { 1.0 } else { 0.0 };
+        self.controls_pos = if controls { 1.0 } else { 0.0 };
         self.startup_pos = if startup { 1.0 } else { 0.0 };
         self.filter_enabled_pos = if filter_enabled { 1.0 } else { 0.0 };
         self.preview_lyrics_t = if lyrics { 1.0 } else { 0.0 };
+        self.preview_controls_t = if controls { 1.0 } else { 0.0 };
         self.preview_pos_x = if pos == WidgetPosition::Right { 1.0 } else { 0.0 };
     }
 
@@ -684,6 +703,12 @@ impl SettingsWindow {
         self.last_frame = Instant::now();
     }
 
+    pub fn trigger_controls(&mut self, from_on: bool) {
+        self.controls_anim = Some((Instant::now(), from_on));
+        self.preview_controls_anim = Some((Instant::now(), from_on));
+        self.last_frame = Instant::now();
+    }
+
     pub fn trigger_startup(&mut self, from_on: bool) {
         self.startup_anim = Some((Instant::now(), from_on));
         self.last_frame = Instant::now();
@@ -809,6 +834,7 @@ impl SettingsWindow {
         discovered_apps: &[String],
         allowed_apps: &[String],
         blocked_apps: &[String],
+        update_status: &UpdateStatus,
     ) -> Option<SettingsAction> {
         let w = self.width_dip;
         let h = self.height_dip;
@@ -858,11 +884,8 @@ impl SettingsWindow {
         if point_in_rect(x, y, rail_rect(rw, TITLEBAR_H + 132.0, 36.0)) {
             return Some(SettingsAction::SelectTab(SettingsTab::About));
         }
-        if point_in_rect(x, y, rail_rect(rw, h - 128.0, 36.0)) {
-            return Some(SettingsAction::Refresh);
-        }
         if point_in_rect(x, y, rail_rect(rw, h - 88.0, 36.0)) {
-            return Some(SettingsAction::OpenSpotify);
+            return Some(SettingsAction::Refresh);
         }
         if point_in_rect(x, y, rail_rect(rw, h - 48.0, 36.0)) {
             return Some(SettingsAction::Exit);
@@ -882,11 +905,19 @@ impl SettingsWindow {
                 if point_in_rect(x, cy, card_rect(cx, cw, GEN_LYRICS_Y, CARD_H)) {
                     return Some(SettingsAction::ToggleLyrics);
                 }
+                if point_in_rect(x, cy, card_rect(cx, cw, GEN_CONTROLS_Y, CARD_H)) {
+                    return Some(SettingsAction::ToggleControls);
+                }
                 if point_in_rect(x, cy, card_rect(cx, cw, GEN_STARTUP_Y, CARD_H)) {
                     return Some(SettingsAction::ToggleStartup);
                 }
                 if point_in_rect(x, cy, combobox_rect(cx, cw, GEN_LANG_Y, 152.0)) {
                     return Some(SettingsAction::ToggleDropdown(OpenDropdown::Language));
+                }
+                for (rect, act) in update_card_actions(cx, cw, GEN_UPDATE_Y, update_status) {
+                    if point_in_rect(x, cy, rect) {
+                        return Some(act);
+                    }
                 }
             }
             SettingsTab::Media => {
@@ -931,12 +962,14 @@ impl SettingsWindow {
                 }
             }
             SettingsTab::About => {
-                let (btn_refresh, btn_spotify) = about_button_rects(cx);
+                for (rect, act) in update_card_actions(cx, cw, ABOUT_UPD_CARD_Y, update_status) {
+                    if point_in_rect(x, cy, rect) {
+                        return Some(act);
+                    }
+                }
+                let btn_refresh = about_refresh_btn_rect(cx);
                 if point_in_rect(x, cy, btn_refresh) {
                     return Some(SettingsAction::Refresh);
-                }
-                if point_in_rect(x, cy, btn_spotify) {
-                    return Some(SettingsAction::OpenSpotify);
                 }
             }
         }
@@ -952,6 +985,7 @@ impl SettingsWindow {
         discovered_apps: &[String],
         allowed_apps: &[String],
         blocked_apps: &[String],
+        update_status: &UpdateStatus,
     ) -> bool {
         let next = self.hit_test(
             x,
@@ -961,6 +995,7 @@ impl SettingsWindow {
             discovered_apps,
             allowed_apps,
             blocked_apps,
+            update_status,
         );
         if next != self.hover_action {
             self.hover_action = next;
@@ -1025,6 +1060,13 @@ impl SettingsWindow {
             ease_out_cubic,
             &mut anim,
         );
+        self.controls_pos = poll_bool_anim(
+            &mut self.controls_anim,
+            ANIM_TOGGLE_SECS,
+            p.show_controls,
+            ease_out_cubic,
+            &mut anim,
+        );
         self.startup_pos = poll_bool_anim(
             &mut self.startup_anim,
             ANIM_TOGGLE_SECS,
@@ -1057,6 +1099,13 @@ impl SettingsWindow {
             &mut self.preview_lyrics_anim,
             ANIM_PREVIEW_LYRICS_SECS,
             p.show_lyrics,
+            ease_out_cubic,
+            &mut anim,
+        );
+        self.preview_controls_t = poll_bool_anim(
+            &mut self.preview_controls_anim,
+            ANIM_PREVIEW_LYRICS_SECS,
+            p.show_controls,
             ease_out_cubic,
             &mut anim,
         );
@@ -1125,12 +1174,12 @@ impl SettingsWindow {
 
         // Compute content height for scrolling
         self.content_height = match self.active_tab {
-            SettingsTab::General => GEN_LANG_Y + CARD_H + 28.0,
+            SettingsTab::General => GEN_UPDATE_Y + CARD_H + 24.0,
             SettingsTab::Media => {
                 let g = media_expander_geom(0.0, 400.0, p.active_list().len());
                 MED_EXP_Y + MED_EXP_HEADER_H + g.body_h * self.expander_t + 30.0
             }
-            SettingsTab::About => 460.0,
+            SettingsTab::About => 596.0,
         };
         self.clamp_scroll();
 
@@ -1225,9 +1274,18 @@ const GEN_PREVIEW_H: f32 = 128.0;
 const GEN_SEC_APP_Y: f32 = GEN_PREVIEW_Y + GEN_PREVIEW_H + 14.0;
 const GEN_POS_Y: f32 = GEN_SEC_APP_Y + 24.0;
 const GEN_LYRICS_Y: f32 = GEN_POS_Y + CARD_H + 4.0;
-const GEN_SEC_SYS_Y: f32 = GEN_LYRICS_Y + CARD_H + 14.0;
+const GEN_CONTROLS_Y: f32 = GEN_LYRICS_Y + CARD_H + 4.0;
+const GEN_SEC_SYS_Y: f32 = GEN_CONTROLS_Y + CARD_H + 14.0;
 const GEN_STARTUP_Y: f32 = GEN_SEC_SYS_Y + 24.0;
 const GEN_LANG_Y: f32 = GEN_STARTUP_Y + CARD_H + 4.0;
+const GEN_UPDATE_Y: f32 = GEN_LANG_Y + CARD_H + 4.0;
+
+const ABOUT_HERO_Y: f32 = TITLEBAR_H + 54.0;
+const ABOUT_HERO_H: f32 = 84.0;
+const ABOUT_SEC_UPD_Y: f32 = ABOUT_HERO_Y + ABOUT_HERO_H + 16.0;
+const ABOUT_UPD_CARD_Y: f32 = ABOUT_SEC_UPD_Y + 24.0;
+const ABOUT_SEC_STATUS_Y: f32 = ABOUT_UPD_CARD_Y + CARD_H + 16.0;
+const ABOUT_STATUS_CARD_Y: f32 = ABOUT_SEC_STATUS_Y + 24.0;
 
 const MED_ENABLE_Y: f32 = TITLEBAR_H + 56.0;
 const MED_MODE_Y: f32 = MED_ENABLE_Y + CARD_H + 12.0;
@@ -1358,11 +1416,42 @@ fn clear_btn_rect(input_r: D2D_RECT_F) -> D2D_RECT_F {
     }
 }
 
-fn about_button_rects(cx: f32) -> (D2D_RECT_F, D2D_RECT_F) {
-    let top = TITLEBAR_H + 374.0;
-    let r1 = D2D_RECT_F { left: cx, top, right: cx + 156.0, bottom: top + 34.0 };
-    let r2 = D2D_RECT_F { left: cx + 166.0, top, right: cx + 312.0, bottom: top + 34.0 };
-    (r1, r2)
+fn about_refresh_btn_rect(cx: f32) -> D2D_RECT_F {
+    let top = ABOUT_STATUS_CARD_Y + 44.0 * 4.0 + 16.0;
+    D2D_RECT_F { left: cx, top, right: cx + 156.0, bottom: top + 34.0 }
+}
+
+fn update_card_actions(
+    cx: f32,
+    cw: f32,
+    top: f32,
+    status: &UpdateStatus,
+) -> Vec<(D2D_RECT_F, SettingsAction)> {
+    let right = cx + cw - 18.0;
+    let btn_top = top + (CARD_H - 32.0) * 0.5;
+    let btn_bot = btn_top + 32.0;
+    match status {
+        UpdateStatus::Idle | UpdateStatus::UpToDate | UpdateStatus::Error(_) => vec![(
+            D2D_RECT_F { left: right - 182.0, top: btn_top, right, bottom: btn_bot },
+            SettingsAction::CheckForUpdates,
+        )],
+        UpdateStatus::Available(_) => {
+            let install_r = D2D_RECT_F { left: right - 148.0, top: btn_top, right, bottom: btn_bot };
+            let recheck_r = D2D_RECT_F {
+                left: install_r.left - 38.0,
+                top: btn_top,
+                right: install_r.left - 6.0,
+                bottom: btn_bot,
+            };
+            vec![
+                (recheck_r, SettingsAction::CheckForUpdates),
+                (install_r, SettingsAction::InstallUpdate),
+            ]
+        }
+        UpdateStatus::Checking
+        | UpdateStatus::Downloading { .. }
+        | UpdateStatus::Installing { .. } => Vec::new(),
+    }
 }
 
 fn dropdown_spec(
@@ -1604,6 +1693,20 @@ fn draw_settings(
             theme,
             label_alpha,
         );
+        if matches!(p.update_status, UpdateStatus::Available(_)) {
+            let nav_r = rail_rect(rw, TITLEBAR_H + 132.0, 36.0);
+            let dot = D2D1_ELLIPSE {
+                point: D2D_POINT_2F {
+                    x: (nav_r.right - 12.0).max(nav_r.left + 29.0),
+                    y: nav_r.top + 18.0,
+                },
+                radiusX: 3.5,
+                radiusY: 3.5,
+            };
+            if let Ok(ab) = solid_brush(rt, Rgba(theme.accent.0, theme.accent.1, theme.accent.2, 1.0)) {
+                rt.FillEllipse(&dot, &ab);
+            }
+        }
 
         // WinUI 3 Selection Indicator pill with vertical stretch mid-travel
         let ind_y_for = |tab: SettingsTab| -> f32 { TITLEBAR_H + 70.0 + tab.index() as f32 * 40.0 };
@@ -1632,25 +1735,12 @@ fn draw_settings(
         draw_nav_item(
             rt,
             ctx,
-            rail_rect(rw, h - 128.0, 36.0),
+            rail_rect(rw, h - 88.0, 36.0),
             "\u{E72C}",
             s.refresh_position,
             false,
             win.hover_f(&SettingsAction::Refresh),
             win.press_f(&SettingsAction::Refresh),
-            false,
-            theme,
-            label_alpha,
-        );
-        draw_nav_item(
-            rt,
-            ctx,
-            rail_rect(rw, h - 88.0, 36.0),
-            "\u{E8A7}",
-            s.open_spotify,
-            false,
-            win.hover_f(&SettingsAction::OpenSpotify),
-            win.press_f(&SettingsAction::OpenSpotify),
             false,
             theme,
             label_alpha,
@@ -1866,6 +1956,22 @@ fn draw_general_tab(
         theme,
     );
 
+    draw_toggle_card(
+        rt,
+        ctx,
+        cx,
+        cw,
+        GEN_CONTROLS_Y,
+        "\u{E768}",
+        s.show_controls,
+        s.controls_desc,
+        win.controls_pos,
+        p.show_controls,
+        win.hover_f(&SettingsAction::ToggleControls),
+        win.press_f(&SettingsAction::ToggleControls),
+        theme,
+    );
+
     // System section
     draw_simple_text(
         rt,
@@ -1920,6 +2026,8 @@ fn draw_general_tab(
         win.press_f(&SettingsAction::ToggleDropdown(OpenDropdown::Language)),
         theme,
     );
+
+    draw_update_card(rt, ctx, win, theme, cx, cw, GEN_UPDATE_Y, p);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1962,7 +2070,8 @@ fn draw_taskbar_preview(
     let left_avail = (dock_left - (r.left + 8.0) - 8.0).max(120.0);
     let right_avail = (tray_left - dock_right - 10.0).max(120.0);
     let cur_avail = lerp(left_avail, right_avail, win.preview_pos_x);
-    let desired_w = lerp(148.0, 232.0, win.preview_lyrics_t);
+    let ctrl_extra = lerp(0.0, 40.0, win.preview_controls_t);
+    let desired_w = lerp(122.0, 206.0, win.preview_lyrics_t) + ctrl_extra;
     let widget_w = desired_w.min(cur_avail);
     let left_x = r.left + 8.0;
     let right_x = (tray_left - 8.0 - widget_w).max(dock_right + 8.0);
@@ -2303,7 +2412,7 @@ fn draw_taskbar_preview(
         }
 
         let txt_left = wx + 5.0 + cover_sz + 7.0;
-        let txt_right = wx + widget_w - 29.0;
+        let txt_right = wx + widget_w - lerp(6.0, 42.5, win.preview_controls_t);
         let txt_w = (txt_right - txt_left).max(24.0);
         let lyrics_on = win.preview_lyrics_t > 0.35;
 
@@ -2373,31 +2482,46 @@ fn draw_taskbar_preview(
             },
         );
 
-        // Clean outline Pause and Next glyphs matching real taskbar widget
-        draw_simple_text(
-            rt,
-            "\u{E769}",
-            &ctx.fmt_set_preview_icon,
-            Rgba(theme.ink_primary, theme.ink_primary, theme.ink_primary, 0.88),
-            D2D_RECT_F {
-                left: wx + widget_w - 27.0,
-                top: mid_y - 12.0,
-                right: wx + widget_w - 13.5,
-                bottom: mid_y + 12.0,
-            },
-        );
-        draw_simple_text(
-            rt,
-            "\u{E893}",
-            &ctx.fmt_set_preview_icon,
-            Rgba(theme.ink_primary, theme.ink_primary, theme.ink_primary, 0.72),
-            D2D_RECT_F {
-                left: wx + widget_w - 13.5,
-                top: mid_y - 12.0,
-                right: wx + widget_w,
-                bottom: mid_y + 12.0,
-            },
-        );
+        // Clean outline Previous, Pause, and Next glyphs matching real taskbar widget
+        if win.preview_controls_t > 0.05 {
+            let ca = win.preview_controls_t;
+            draw_simple_text(
+                rt,
+                "\u{E892}",
+                &ctx.fmt_set_preview_icon,
+                Rgba(theme.ink_primary, theme.ink_primary, theme.ink_primary, 0.72 * ca),
+                D2D_RECT_F {
+                    left: wx + widget_w - 40.5,
+                    top: mid_y - 12.0,
+                    right: wx + widget_w - 27.0,
+                    bottom: mid_y + 12.0,
+                },
+            );
+            draw_simple_text(
+                rt,
+                "\u{E769}",
+                &ctx.fmt_set_preview_icon,
+                Rgba(theme.ink_primary, theme.ink_primary, theme.ink_primary, 0.88 * ca),
+                D2D_RECT_F {
+                    left: wx + widget_w - 27.0,
+                    top: mid_y - 12.0,
+                    right: wx + widget_w - 13.5,
+                    bottom: mid_y + 12.0,
+                },
+            );
+            draw_simple_text(
+                rt,
+                "\u{E893}",
+                &ctx.fmt_set_preview_icon,
+                Rgba(theme.ink_primary, theme.ink_primary, theme.ink_primary, 0.72 * ca),
+                D2D_RECT_F {
+                    left: wx + widget_w - 13.5,
+                    top: mid_y - 12.0,
+                    right: wx + widget_w,
+                    bottom: mid_y + 12.0,
+                },
+            );
+        }
 
         rt.PopAxisAlignedClip();
 
@@ -2886,8 +3010,8 @@ fn draw_about_tab(
     );
 
     // Hero identity card
-    let hero_y = TITLEBAR_H + 54.0;
-    let hero_h = 84.0;
+    let hero_y = ABOUT_HERO_Y;
+    let hero_h = ABOUT_HERO_H;
     draw_card_shell(rt, card_rect(cx, cw, hero_y, hero_h), 0.0, 0.0, theme);
     draw_app_icon_bmp(rt, win.app_icon_hero_bmp.as_ref(), cx + 40.0, hero_y + hero_h * 0.5, 44.0);
     draw_simple_text(
@@ -2926,8 +3050,23 @@ fn draw_about_tab(
         D2D_RECT_F { left: cx + 76.0, top: hero_y + 44.0, right: cx + cw - 18.0, bottom: hero_y + 66.0 },
     );
 
+    // Updates section
+    draw_simple_text(
+        rt,
+        s.section_updates,
+        &ctx.fmt_set_section,
+        theme.text_primary,
+        D2D_RECT_F {
+            left: cx + 2.0,
+            top: ABOUT_SEC_UPD_Y,
+            right: cx + cw,
+            bottom: ABOUT_SEC_UPD_Y + 22.0,
+        },
+    );
+    draw_update_card(rt, ctx, win, theme, cx, cw, ABOUT_UPD_CARD_Y, p);
+
     // System & Status section
-    let sec_y = hero_y + hero_h + 18.0;
+    let sec_y = ABOUT_SEC_STATUS_Y;
     draw_simple_text(
         rt,
         s.about_status_title,
@@ -2936,7 +3075,7 @@ fn draw_about_tab(
         D2D_RECT_F { left: cx + 2.0, top: sec_y, right: cx + cw, bottom: sec_y + 22.0 },
     );
 
-    let info_y = sec_y + 26.0;
+    let info_y = ABOUT_STATUS_CARD_Y;
     let row_h = 44.0;
     let theme_val = if p.is_light { s.about_theme_light } else { s.about_theme_dark };
     let filter_val = if !p.filter_enabled {
@@ -3002,8 +3141,8 @@ fn draw_about_tab(
         }
     }
 
-    // Quick action Standard Buttons
-    let (btn_ref, btn_sp) = about_button_rects(cx);
+    // Quick action Standard Button
+    let btn_ref = about_refresh_btn_rect(cx);
     draw_standard_btn(
         rt,
         ctx,
@@ -3012,16 +3151,6 @@ fn draw_about_tab(
         s.refresh_position,
         win.hover_f(&SettingsAction::Refresh),
         win.press_f(&SettingsAction::Refresh),
-        theme,
-    );
-    draw_standard_btn(
-        rt,
-        ctx,
-        btn_sp,
-        "\u{E8A7}",
-        s.open_spotify,
-        win.hover_f(&SettingsAction::OpenSpotify),
-        win.press_f(&SettingsAction::OpenSpotify),
         theme,
     );
 }
@@ -3554,6 +3683,259 @@ fn draw_standard_btn(
             theme.text_primary,
             D2D_RECT_F { left: rect.left + 32.0, top: rect.top, right: rect.right - 10.0, bottom: rect.bottom },
         );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_accent_btn(
+    rt: &ID2D1RenderTarget,
+    ctx: &RenderContext,
+    rect: D2D_RECT_F,
+    glyph: &str,
+    label: &str,
+    hov: f32,
+    prs: f32,
+    theme: &Theme,
+) {
+    let rr = D2D1_ROUNDED_RECT { rect, radiusX: 5.0, radiusY: 5.0 };
+    let base = blend_rgb(theme.accent, theme.accent_hover, hov);
+    let rgb = blend_rgb(base, theme.accent_press, prs);
+    unsafe {
+        if let Ok(b) = solid_brush(rt, Rgba(rgb.0, rgb.1, rgb.2, 0.96)) {
+            rt.FillRoundedRectangle(&rr, &b);
+        }
+        if let Ok(bd) = solid_brush(rt, Rgba(1.0, 1.0, 1.0, 0.16)) {
+            rt.DrawRoundedRectangle(&rr, &bd, 1.0, None);
+        }
+        draw_simple_text(
+            rt,
+            glyph,
+            &ctx.fmt_set_icon_check,
+            theme.on_accent,
+            D2D_RECT_F { left: rect.left + 12.0, top: rect.top, right: rect.left + 28.0, bottom: rect.bottom },
+        );
+        draw_simple_text(
+            rt,
+            label,
+            &ctx.fmt_set_body_strong,
+            theme.on_accent,
+            D2D_RECT_F { left: rect.left + 32.0, top: rect.top, right: rect.right - 10.0, bottom: rect.bottom },
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_update_card(
+    rt: &ID2D1RenderTarget,
+    ctx: &RenderContext,
+    win: &SettingsWindow,
+    theme: &Theme,
+    cx: f32,
+    cw: f32,
+    top: f32,
+    p: &SettingsDrawParams<'_>,
+) {
+    let s = i18n::strings();
+    let is_tr = i18n::is_turkish();
+    let current_ver = env!("CARGO_PKG_VERSION");
+    let last_str = p
+        .last_update_check
+        .map(|ts| {
+            format!(
+                " · {}: {}",
+                s.update_last_checked,
+                updater::format_last_checked(ts, updater::now_unix_secs(), is_tr)
+            )
+        })
+        .unwrap_or_default();
+
+    let (icon, title, desc, progress_frac): (&str, String, String, Option<f32>) =
+        match p.update_status {
+            UpdateStatus::Idle => (
+                "\u{E895}",
+                s.update_title_idle.to_string(),
+                format!("v{current_ver} · {}{last_str}", s.update_desc_daily),
+                None,
+            ),
+            UpdateStatus::Checking => (
+                "\u{E895}",
+                s.update_title_checking.to_string(),
+                s.update_desc_checking.to_string(),
+                None,
+            ),
+            UpdateStatus::UpToDate => (
+                "\u{E930}",
+                s.update_title_uptodate.to_string(),
+                if last_str.is_empty() {
+                    format!("v{current_ver} · {}", s.update_desc_uptodate)
+                } else {
+                    format!("v{current_ver}{last_str}")
+                },
+                None,
+            ),
+            UpdateStatus::Available(info) => (
+                "\u{E896}",
+                format!("{}: v{}", s.update_title_available, info.version),
+                format!("v{current_ver} → v{} · {}", info.version, s.update_desc_available),
+                None,
+            ),
+            UpdateStatus::Downloading { version, percent } => (
+                "\u{E896}",
+                format!("{} v{version}", s.update_title_downloading),
+                format!("{percent}%"),
+                Some((*percent as f32 / 100.0).clamp(0.0, 1.0)),
+            ),
+            UpdateStatus::Installing { version } => (
+                "\u{E72C}",
+                format!("{} (v{version})", s.update_title_installing),
+                s.update_desc_installing.to_string(),
+                Some(1.0),
+            ),
+            UpdateStatus::Error(err) => {
+                let msg = match err {
+                    UpdateErrorKind::Network => s.update_err_network.to_string(),
+                    UpdateErrorKind::HttpStatus(code) => format!("{} ({code})", s.update_err_http),
+                    UpdateErrorKind::InvalidResponse
+                    | UpdateErrorKind::AssetNotFound
+                    | UpdateErrorKind::UntrustedUrl
+                    | UpdateErrorKind::InvalidBinary => s.update_err_invalid.to_string(),
+                    UpdateErrorKind::IoFailed => s.update_err_io.to_string(),
+                };
+                ("\u{EA39}", s.update_title_error.to_string(), msg, None)
+            }
+        };
+
+    let right = cx + cw - 18.0;
+    let btn_top = top + (CARD_H - 32.0) * 0.5;
+    let btn_bot = btn_top + 32.0;
+    let text_right = match p.update_status {
+        UpdateStatus::Available(_) => right - 200.0,
+        UpdateStatus::Idle | UpdateStatus::UpToDate | UpdateStatus::Error(_) => right - 196.0,
+        UpdateStatus::Checking => right - 166.0,
+        UpdateStatus::Downloading { .. } | UpdateStatus::Installing { .. } => right - 84.0,
+    };
+
+    draw_card_shell(rt, card_rect(cx, cw, top, CARD_H), 0.0, 0.0, theme);
+    draw_card_header(rt, ctx, cx, top, CARD_H, icon, &title, &desc, theme, text_right);
+
+    match p.update_status {
+        UpdateStatus::Idle | UpdateStatus::UpToDate | UpdateStatus::Error(_) => {
+            let btn_r = D2D_RECT_F { left: right - 182.0, top: btn_top, right, bottom: btn_bot };
+            draw_standard_btn(
+                rt,
+                ctx,
+                btn_r,
+                "\u{E895}",
+                s.update_btn_check,
+                win.hover_f(&SettingsAction::CheckForUpdates),
+                win.press_f(&SettingsAction::CheckForUpdates),
+                theme,
+            );
+        }
+        UpdateStatus::Available(_) => {
+            let install_r = D2D_RECT_F { left: right - 148.0, top: btn_top, right, bottom: btn_bot };
+            let recheck_r = D2D_RECT_F {
+                left: install_r.left - 38.0,
+                top: btn_top,
+                right: install_r.left - 6.0,
+                bottom: btn_bot,
+            };
+            // Icon-only recheck button
+            let rr = D2D1_ROUNDED_RECT { rect: recheck_r, radiusX: 5.0, radiusY: 5.0 };
+            let hov = win.hover_f(&SettingsAction::CheckForUpdates);
+            let prs = win.press_f(&SettingsAction::CheckForUpdates);
+            let bg = blend_rgba(
+                blend_rgba(theme.control_bg, theme.control_bg_hover, hov),
+                theme.control_bg_press,
+                prs,
+            );
+            unsafe {
+                if let Ok(b) = solid_brush(rt, bg) {
+                    rt.FillRoundedRectangle(&rr, &b);
+                }
+                if let Ok(bd) = vertical_gradient_brush(
+                    rt,
+                    recheck_r.top,
+                    recheck_r.bottom,
+                    theme.control_border_top,
+                    theme.control_border_bottom,
+                ) {
+                    rt.DrawRoundedRectangle(&rr, &bd, 1.0, None);
+                }
+                draw_simple_text(rt, "\u{E72C}", &ctx.fmt_set_icon_check, theme.text_primary, recheck_r);
+            }
+            draw_accent_btn(
+                rt,
+                ctx,
+                install_r,
+                "\u{E896}",
+                s.update_btn_install,
+                win.hover_f(&SettingsAction::InstallUpdate),
+                win.press_f(&SettingsAction::InstallUpdate),
+                theme,
+            );
+        }
+        UpdateStatus::Checking => {
+            let btn_r = D2D_RECT_F { left: right - 152.0, top: btn_top, right, bottom: btn_bot };
+            draw_standard_btn(rt, ctx, btn_r, "\u{E72C}", s.update_btn_checking, 0.0, 0.0, theme);
+        }
+        UpdateStatus::Downloading { percent, .. } => {
+            let pill_r = D2D_RECT_F { left: right - 68.0, top: btn_top + 4.0, right, bottom: btn_bot - 4.0 };
+            let rr = D2D1_ROUNDED_RECT { rect: pill_r, radiusX: 12.0, radiusY: 12.0 };
+            unsafe {
+                if let Ok(b) = solid_brush(rt, Rgba(theme.accent.0, theme.accent.1, theme.accent.2, 0.18)) {
+                    rt.FillRoundedRectangle(&rr, &b);
+                }
+                draw_simple_text(
+                    rt,
+                    &format!("{percent}%"),
+                    &ctx.fmt_fl_lyric_dim,
+                    Rgba(theme.accent.0, theme.accent.1, theme.accent.2, 1.0),
+                    pill_r,
+                );
+            }
+        }
+        UpdateStatus::Installing { .. } => {
+            let pill_r = D2D_RECT_F { left: right - 54.0, top: btn_top + 4.0, right, bottom: btn_bot - 4.0 };
+            let rr = D2D1_ROUNDED_RECT { rect: pill_r, radiusX: 12.0, radiusY: 12.0 };
+            unsafe {
+                if let Ok(b) = solid_brush(rt, Rgba(theme.accent.0, theme.accent.1, theme.accent.2, 0.18)) {
+                    rt.FillRoundedRectangle(&rr, &b);
+                }
+                draw_simple_text(
+                    rt,
+                    "...",
+                    &ctx.fmt_fl_lyric_dim,
+                    Rgba(theme.accent.0, theme.accent.1, theme.accent.2, 1.0),
+                    pill_r,
+                );
+            }
+        }
+    }
+
+    if let Some(frac) = progress_frac {
+        let bar_l = cx + 14.0;
+        let bar_r = cx + cw - 14.0;
+        let bar_y = top + CARD_H - 6.0;
+        let track = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F { left: bar_l, top: bar_y, right: bar_r, bottom: bar_y + 3.0 },
+            radiusX: 1.5,
+            radiusY: 1.5,
+        };
+        let fill_r = bar_l + (bar_r - bar_l) * frac;
+        let fill = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F { left: bar_l, top: bar_y, right: fill_r.max(bar_l + 3.0), bottom: bar_y + 3.0 },
+            radiusX: 1.5,
+            radiusY: 1.5,
+        };
+        unsafe {
+            if let Ok(tb) = solid_brush(rt, Rgba(theme.ink_primary, theme.ink_primary, theme.ink_primary, 0.14)) {
+                rt.FillRoundedRectangle(&track, &tb);
+            }
+            if let Ok(fb) = solid_brush(rt, Rgba(theme.accent.0, theme.accent.1, theme.accent.2, 1.0)) {
+                rt.FillRoundedRectangle(&fill, &fb);
+            }
+        }
     }
 }
 

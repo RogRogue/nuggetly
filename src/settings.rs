@@ -8,12 +8,14 @@ use windows::Win32::System::Registry::{
 
 const SETTINGS_KEY: &str = "Software\\Nuggetly";
 const SHOW_LYRICS_VALUE: &str = "ShowLyrics";
+const SHOW_CONTROLS_VALUE: &str = "ShowControls";
 const POSITION_VALUE: &str = "Position";
 const LANGUAGE_VALUE: &str = "Language";
 const FILTER_ENABLED_VALUE: &str = "FilterEnabled";
 const FILTER_MODE_VALUE: &str = "FilterMode";
 const FILTER_APPS_VALUE: &str = "FilterApps";
 const BLOCKED_APPS_VALUE: &str = "BlockedApps";
+const LAST_UPDATE_CHECK_VALUE: &str = "LastUpdateCheck";
 const PERSONALIZE_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
 const SYSTEM_LIGHT_THEME_VALUE: &str = "SystemUsesLightTheme";
 const ACCENT_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent";
@@ -656,6 +658,72 @@ pub fn toggle_show_lyrics() -> bool {
     next
 }
 
+pub fn get_show_controls() -> bool {
+    unsafe {
+        let mut hkey = HKEY::default();
+        let subkey = to_wide_null(SETTINGS_KEY);
+        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(subkey.as_ptr()), 0, KEY_READ, &mut hkey).is_err()
+        {
+            return true;
+        }
+
+        let name = to_wide_null(SHOW_CONTROLS_VALUE);
+        let mut val: u32 = 1;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let mut kind = REG_VALUE_TYPE::default();
+        let ok = RegQueryValueExW(
+            hkey,
+            PCWSTR(name.as_ptr()),
+            None,
+            Some(&mut kind),
+            Some(&mut val as *mut u32 as *mut u8),
+            Some(&mut size),
+        )
+        .is_ok();
+        let _ = RegCloseKey(hkey);
+
+        if ok && kind == REG_DWORD {
+            val != 0
+        } else {
+            true
+        }
+    }
+}
+
+pub fn set_show_controls(enabled: bool) {
+    unsafe {
+        let mut hkey = HKEY::default();
+        let subkey = to_wide_null(SETTINGS_KEY);
+        if RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            0,
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut hkey,
+            None,
+        )
+        .is_err()
+        {
+            return;
+        }
+
+        let name = to_wide_null(SHOW_CONTROLS_VALUE);
+        let val: u32 = if enabled { 1 } else { 0 };
+        let bytes = val.to_le_bytes();
+        let _ = RegSetValueExW(hkey, PCWSTR(name.as_ptr()), 0, REG_DWORD, Some(&bytes));
+        let _ = RegCloseKey(hkey);
+    }
+}
+
+pub fn toggle_show_controls() -> bool {
+    let next = !get_show_controls();
+    set_show_controls(next);
+    next
+}
+
 pub fn is_startup_enabled() -> bool {
     unsafe {
         let mut hkey = HKEY::default();
@@ -717,6 +785,83 @@ pub fn toggle_startup() -> bool {
     let next = !is_startup_enabled();
     set_startup_enabled(next);
     is_startup_enabled()
+}
+
+pub fn get_last_update_check() -> Option<u64> {
+    unsafe {
+        let mut hkey = HKEY::default();
+        let subkey = to_wide_null(SETTINGS_KEY);
+        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(subkey.as_ptr()), 0, KEY_READ, &mut hkey).is_err()
+        {
+            return None;
+        }
+        let name = to_wide_null(LAST_UPDATE_CHECK_VALUE);
+        let mut size: u32 = 0;
+        let mut kind = REG_VALUE_TYPE::default();
+        let probe = RegQueryValueExW(
+            hkey,
+            PCWSTR(name.as_ptr()),
+            None,
+            Some(&mut kind),
+            None,
+            Some(&mut size),
+        );
+        if probe.is_err() || kind != REG_SZ || size <= 2 {
+            let _ = RegCloseKey(hkey);
+            return None;
+        }
+        let mut buf = vec![0u8; size as usize];
+        let ok = RegQueryValueExW(
+            hkey,
+            PCWSTR(name.as_ptr()),
+            None,
+            Some(&mut kind),
+            Some(buf.as_mut_ptr()),
+            Some(&mut size),
+        )
+        .is_ok();
+        let _ = RegCloseKey(hkey);
+        if !ok {
+            return None;
+        }
+        let u16s: Vec<u16> = buf
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .take_while(|&c| c != 0)
+            .collect();
+        String::from_utf16_lossy(&u16s).trim().parse::<u64>().ok()
+    }
+}
+
+pub fn set_last_update_check(unix_secs: u64) {
+    unsafe {
+        let mut hkey = HKEY::default();
+        let subkey = to_wide_null(SETTINGS_KEY);
+        if RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            0,
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut hkey,
+            None,
+        )
+        .is_err()
+        {
+            return;
+        }
+        let name = to_wide_null(LAST_UPDATE_CHECK_VALUE);
+        let val = unix_secs.to_string();
+        let wide = to_wide_null(&val);
+        let bytes = std::slice::from_raw_parts(
+            wide.as_ptr() as *const u8,
+            wide.len() * std::mem::size_of::<u16>(),
+        );
+        let _ = RegSetValueExW(hkey, PCWSTR(name.as_ptr()), 0, REG_SZ, Some(bytes));
+        let _ = RegCloseKey(hkey);
+    }
 }
 
 #[cfg(test)]

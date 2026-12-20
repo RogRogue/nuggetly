@@ -12,28 +12,38 @@ mod smtc;
 mod state;
 mod taskbar_widget;
 mod tray;
+mod updater;
 
 use flyout::{FlyoutWindow, FLYOUT_WIDTH_DIP};
 use lyrics::{start_lyrics_service, LyricsHandle};
-use renderer::{point_in_rect, taskbar_next_rect, taskbar_play_rect, RenderContext};
+use renderer::{
+    point_in_rect, taskbar_next_rect, taskbar_play_rect, taskbar_prev_rect, RenderContext,
+};
 use settings::{AppLanguage, FilterMode, WidgetPosition};
 use settings_window::{OpenDropdown, SettingsAction, SettingsDrawParams, SettingsTab, SettingsWindow};
 use smtc::{start_smtc_service, SmtcCommand, SmtcHandle};
 use state::{
     create_preview_album_art, to_wide_null, AppEvent, LyricLine, SyncedLyrics, TrackInfo,
-    WM_APP_LYRICS_UPDATED, WM_APP_TIMELINE_UPDATED, WM_APP_TRACK_UPDATED, WM_TRAY_ICON,
+    WM_APP_LYRICS_UPDATED, WM_APP_TIMELINE_UPDATED, WM_APP_TRACK_UPDATED, WM_APP_UPDATE_CHANGED,
+    WM_TRAY_ICON,
 };
+use updater::{start_updater_service, UpdateInfo, UpdateStatus, UpdaterHandle};
 use std::cell::RefCell;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use std::time::Instant;
-use taskbar_widget::{TaskbarWidget, COMPACT_WIDTH_DIP, EXPANDED_WIDTH_DIP, WIDGET_HEIGHT_DIP};
+use taskbar_widget::{
+    TaskbarWidget, COMPACT_MINIMAL_WIDTH_DIP, COMPACT_WIDTH_DIP, EXPANDED_MINIMAL_WIDTH_DIP,
+    EXPANDED_WIDTH_DIP, WIDGET_HEIGHT_DIP,
+};
 use tray::{
-    default_wndproc, show_context_menu, TrayIcon, CMD_EXIT, CMD_LYRICS, CMD_OPEN_SPOTIFY,
-    CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REFRESH, CMD_STARTUP,
+    default_wndproc, show_context_menu, TrayIcon, CMD_CONTROLS, CMD_EXIT, CMD_LYRICS,
+    CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REFRESH, CMD_SETTINGS, CMD_STARTUP, CMD_UPDATE,
 };
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, ScreenToClient,
     HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
@@ -70,6 +80,8 @@ const TIMER_LYRICS: usize = 2;
 const TIMER_ANCHOR: usize = 3;
 const TIMER_PROGRESS: usize = 4;
 const TIMER_CARET: usize = 5;
+const TIMER_UPDATE_CHECK: usize = 6;
+const UPDATE_POLL_INTERVAL_MS: u32 = 3_600_000;
 
 const LYRIC_LEAD_MS: i64 = 150;
 
@@ -82,6 +94,10 @@ struct AppState {
     event_rx: Receiver<AppEvent>,
     smtc: Option<SmtcHandle>,
     lyrics_svc: Option<LyricsHandle>,
+    updater: Option<UpdaterHandle>,
+    update_status: UpdateStatus,
+    last_update_check: Option<u64>,
+    pending_restart_exe: Option<std::path::PathBuf>,
 
     preview_mode: bool,
     preview_flyout: bool,
@@ -92,6 +108,7 @@ struct AppState {
     last_lyrics_key: String,
     lyrics: Option<Arc<SyncedLyrics>>,
     lyrics_enabled: bool,
+    controls_enabled: bool,
     last_lyric_index: i32,
     bottom_text: String,
     bottom_is_instrumental: bool,
@@ -262,13 +279,16 @@ impl AppState {
 
     fn apply_layout_mode(&mut self, animate_lyric: bool) {
         let cover_bytes = self.track.thumbnail_bytes.as_ref().map(|a| a.as_slice());
+        let width = match (self.is_lyrics_mode(), self.controls_enabled) {
+            (true, true) => EXPANDED_WIDTH_DIP,
+            (true, false) => EXPANDED_MINIMAL_WIDTH_DIP,
+            (false, true) => COMPACT_WIDTH_DIP,
+            (false, false) => COMPACT_MINIMAL_WIDTH_DIP,
+        };
+        self.widget.set_width_dip(&self.ctx, width, cover_bytes);
         if self.is_lyrics_mode() {
-            self.widget
-                .set_width_dip(&self.ctx, EXPANDED_WIDTH_DIP, cover_bytes);
             self.update_active_lyric(animate_lyric);
         } else {
-            self.widget
-                .set_width_dip(&self.ctx, COMPACT_WIDTH_DIP, cover_bytes);
             self.bottom_is_instrumental = false;
             self.bottom_text = self.track.artist.clone();
             self.bottom_timed_ms = None;
@@ -292,6 +312,7 @@ impl AppState {
                 &self.track.title,
                 &self.track.artist,
                 self.is_lyrics_mode(),
+                self.controls_enabled,
                 &self.bottom_text,
                 self.bottom_is_instrumental,
                 self.track.is_playing,
@@ -381,6 +402,7 @@ impl AppState {
             &self.ctx,
             SettingsDrawParams {
                 show_lyrics: self.lyrics_enabled,
+                show_controls: self.controls_enabled,
                 position: self.widget.position,
                 language: self.language,
                 startup: settings::is_startup_enabled(),
@@ -394,6 +416,8 @@ impl AppState {
                 track_title: &self.track.title,
                 track_artist: &self.track.artist,
                 track_active: self.track.is_active,
+                update_status: &self.update_status,
+                last_update_check: self.last_update_check,
             },
             hdc,
         )
@@ -406,6 +430,7 @@ impl AppState {
         }
         self.settings_win.sync_initial_state(
             self.lyrics_enabled,
+            self.controls_enabled,
             settings::is_startup_enabled(),
             self.widget.position,
             self.filter_enabled,
@@ -444,6 +469,12 @@ impl AppState {
                 let prev = self.lyrics_enabled;
                 self.settings_win.trigger_lyrics(prev);
                 self.handle_menu_cmd(CMD_LYRICS);
+                self.redraw_settings();
+            }
+            SettingsAction::ToggleControls => {
+                let prev = self.controls_enabled;
+                self.settings_win.trigger_controls(prev);
+                self.handle_menu_cmd(CMD_CONTROLS);
                 self.redraw_settings();
             }
             SettingsAction::SetPosition(pos) => {
@@ -604,16 +635,28 @@ impl AppState {
                 self.settings_win.custom_input.clear();
                 self.redraw_settings();
             }
+            SettingsAction::CheckForUpdates => {
+                if self.preview_mode {
+                    self.settings_win.show_toast(i18n::strings().toast_update_uptodate);
+                } else if let Some(ref u) = self.updater {
+                    u.check(true);
+                }
+                self.redraw_settings();
+            }
+            SettingsAction::InstallUpdate => {
+                if let UpdateStatus::Available(info) = self.update_status.clone() {
+                    if !self.preview_mode {
+                        if let Some(ref u) = self.updater {
+                            u.download_and_install(info);
+                        }
+                    }
+                }
+                self.redraw_settings();
+            }
             SettingsAction::Refresh => {
                 self.handle_menu_cmd(CMD_REFRESH);
                 self.settings_win.show_toast(i18n::strings().toast_refreshed);
                 self.redraw_settings();
-            }
-            SettingsAction::OpenSpotify => {
-                let hwnd = self.settings_win.prepare_hide();
-                self.sync_caret_timer();
-                self.handle_menu_cmd(CMD_OPEN_SPOTIFY);
-                return Some(hwnd);
             }
             SettingsAction::Exit => {
                 let hwnd = self.settings_win.prepare_hide();
@@ -705,6 +748,61 @@ impl AppState {
                         self.render_settings(None);
                     }
                 }
+                AppEvent::UpdateStatusChanged {
+                    status,
+                    last_check_unix,
+                    manual,
+                } => {
+                    if let Some(ts) = last_check_unix {
+                        self.last_update_check = Some(ts);
+                    }
+                    if manual {
+                        let s = i18n::strings();
+                        match &status {
+                            UpdateStatus::UpToDate => self.settings_win.show_toast(s.toast_update_uptodate),
+                            UpdateStatus::Available(_) => {
+                                self.settings_win.show_toast(s.toast_update_available);
+                            }
+                            UpdateStatus::Error(_) => self.settings_win.show_toast(s.toast_update_error),
+                            _ => {}
+                        }
+                    }
+                    self.update_status = status;
+                    if self.settings_win.visible {
+                        self.redraw_settings();
+                    }
+                }
+                AppEvent::UpdateReadyToRestart { exe_path } => {
+                    self.pending_restart_exe = Some(exe_path);
+                    unsafe {
+                        PostQuitMessage(0);
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_context_cmd(&mut self, cmd: u32) -> Option<HWND> {
+        match cmd {
+            CMD_SETTINGS => Some(self.prepare_open_settings_window()),
+            CMD_UPDATE => {
+                self.settings_win.active_tab = SettingsTab::About;
+                if let UpdateStatus::Available(info) = self.update_status.clone() {
+                    if !self.preview_mode {
+                        if let Some(ref u) = self.updater {
+                            u.download_and_install(info);
+                        }
+                    }
+                } else if !self.preview_mode {
+                    if let Some(ref u) = self.updater {
+                        u.check(true);
+                    }
+                }
+                Some(self.prepare_open_settings_window())
+            }
+            _ => {
+                self.handle_menu_cmd(cmd);
+                None
             }
         }
     }
@@ -716,6 +814,30 @@ impl AppState {
                 self.last_lyric_index = -2;
                 self.apply_layout_mode(false);
                 self.set_lyrics_timer(self.is_lyrics_mode() && self.track.is_playing);
+                self.render_all();
+            }
+            CMD_CONTROLS => {
+                self.controls_enabled = settings::toggle_show_controls();
+                if !self.controls_enabled {
+                    self.widget.hover_prev = false;
+                    self.widget.press_prev = false;
+                    self.widget.hover_play = false;
+                    self.widget.press_play = false;
+                    self.widget.hover_next = false;
+                    self.widget.press_next = false;
+                }
+                self.apply_layout_mode(false);
+                let cover_bytes = self.track.thumbnail_bytes.as_ref().map(|a| a.as_slice());
+                self.widget
+                    .sync_parent_and_position(&self.ctx, self.track.is_active, cover_bytes);
+                if self.flyout.visible {
+                    self.flyout.update_position(
+                        &self.ctx,
+                        cover_bytes,
+                        self.widget.client_x,
+                        self.is_lyrics_mode(),
+                    );
+                }
                 self.render_all();
             }
             CMD_POS_LEFT | CMD_POS_RIGHT => {
@@ -741,11 +863,6 @@ impl AppState {
             }
             CMD_STARTUP => {
                 settings::toggle_startup();
-            }
-            CMD_OPEN_SPOTIFY => {
-                if let Some(ref s) = self.smtc {
-                    s.send(SmtcCommand::FocusSpotify);
-                }
             }
             CMD_REFRESH => {
                 let cover_bytes = self.track.thumbnail_bytes.as_ref().map(|a| a.as_slice());
@@ -844,6 +961,15 @@ fn main() {
     let preview_right = args
         .iter()
         .any(|a| a.eq_ignore_ascii_case("--preview-right"));
+    let preview_update = args
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case("--preview-update"));
+    let preview_no_controls = args
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case("--preview-no-controls"));
+    let after_update = args
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case("--after-update"));
     let preview_settings = preview_settings_media
         || preview_settings_about
         || args.iter().any(|a| a.eq_ignore_ascii_case("--preview-settings"));
@@ -858,9 +984,27 @@ fn main() {
     };
 
     unsafe {
-        let _mutex = CreateMutexW(None, true, PCWSTR(to_wide_null(mutex_name).as_ptr()));
-        if windows::Win32::Foundation::GetLastError() == ERROR_ALREADY_EXISTS {
+        let mutex_wide = to_wide_null(mutex_name);
+        let mut mutex_handle = None;
+        let max_attempts = if after_update { 50 } else { 1 };
+        for i in 0..max_attempts {
+            let h = CreateMutexW(None, true, PCWSTR(mutex_wide.as_ptr()));
+            if windows::Win32::Foundation::GetLastError() != ERROR_ALREADY_EXISTS {
+                mutex_handle = h.ok();
+                break;
+            }
+            if let Ok(existing) = h {
+                let _ = CloseHandle(existing);
+            }
+            if i + 1 < max_attempts {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+        if mutex_handle.is_none() {
             return;
+        }
+        if !preview_mode {
+            updater::cleanup_old_binary(after_update);
         }
 
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -901,6 +1045,11 @@ fn main() {
         } else {
             settings::get_show_lyrics()
         };
+        let controls_enabled = if preview_mode {
+            !preview_no_controls
+        } else {
+            settings::get_show_controls()
+        };
         let filter_enabled = settings::get_filter_enabled();
         let filter_mode = settings::get_filter_mode();
         let allowed_apps = settings::get_filter_apps();
@@ -912,8 +1061,8 @@ fn main() {
         let language = settings::get_language();
         i18n::set_language_cache(language);
 
-        let (smtc, lyrics_svc) = if preview_mode {
-            (None, None)
+        let (smtc, lyrics_svc, updater) = if preview_mode {
+            (None, None, None)
         } else {
             (
                 Some(start_smtc_service(
@@ -923,8 +1072,27 @@ fn main() {
                     filter_mode,
                     initial_apps,
                 )),
-                Some(start_lyrics_service(widget.hwnd, event_tx)),
+                Some(start_lyrics_service(widget.hwnd, event_tx.clone())),
+                Some(start_updater_service(widget.hwnd, event_tx)),
             )
+        };
+        let last_update_check = if preview_mode {
+            Some(updater::now_unix_secs())
+        } else {
+            settings::get_last_update_check()
+        };
+        let initial_update_status = if preview_mode && preview_update {
+            UpdateStatus::Available(UpdateInfo {
+                version: "1.1.0".into(),
+                tag_name: "v1.1.0".into(),
+                download_url: "https://github.com/RogRogue/nuggetly/releases/download/v1.1.0/nuggetly.exe".into(),
+                asset_size: 925_000,
+                html_url: "https://github.com/RogRogue/nuggetly/releases/tag/v1.1.0".into(),
+            })
+        } else if preview_mode {
+            UpdateStatus::UpToDate
+        } else {
+            UpdateStatus::Idle
         };
 
         let is_light_theme = if preview_light {
@@ -945,6 +1113,10 @@ fn main() {
             event_rx,
             smtc,
             lyrics_svc,
+            updater,
+            update_status: initial_update_status,
+            last_update_check,
+            pending_restart_exe: None,
             preview_mode,
             preview_flyout,
             preview_start: Instant::now(),
@@ -953,6 +1125,7 @@ fn main() {
             last_lyrics_key: String::new(),
             lyrics: None,
             lyrics_enabled,
+            controls_enabled,
             last_lyric_index: -2,
             bottom_text: String::new(),
             bottom_is_instrumental: false,
@@ -1044,6 +1217,7 @@ fn main() {
                 }
                 state.settings_win.sync_initial_state(
                     state.lyrics_enabled,
+                    state.controls_enabled,
                     settings::is_startup_enabled(),
                     state.widget.position,
                     state.filter_enabled,
@@ -1063,6 +1237,14 @@ fn main() {
         }
 
         let _ = SetTimer(state.widget.hwnd, TIMER_ANCHOR, 500, None);
+        if !preview_mode {
+            let _ = SetTimer(state.widget.hwnd, TIMER_UPDATE_CHECK, UPDATE_POLL_INTERVAL_MS, None);
+            if updater::should_auto_check(state.last_update_check, updater::now_unix_secs()) {
+                if let Some(ref u) = state.updater {
+                    u.check(false);
+                }
+            }
+        }
 
         APP.with(|cell| {
             *cell.borrow_mut() = Some(state);
@@ -1074,11 +1256,21 @@ fn main() {
             DispatchMessageW(&msg);
         }
 
-        APP.with(|cell| {
-            *cell.borrow_mut() = None;
+        let restart_exe = APP.with(|cell| {
+            let mut borrow = cell.borrow_mut();
+            let exe = borrow.as_mut().and_then(|s| s.pending_restart_exe.take());
+            *borrow = None;
+            exe
         });
 
+        if let Some(h) = mutex_handle {
+            let _ = CloseHandle(h);
+        }
         CoUninitialize();
+
+        if let Some(exe) = restart_exe {
+            let _ = std::process::Command::new(exe).arg("--after-update").spawn();
+        }
     }
 }
 
@@ -1115,7 +1307,14 @@ unsafe extern "system" fn widget_wndproc(
     // Open the modal context menu outside APP's RefCell borrow so re-entrant
     // WM_MOUSELEAVE and timer messages are processed instead of dropped.
     if msg == WM_RBUTTONUP {
-        let cmd = show_context_menu(hwnd);
+        let status = APP.with(|cell| {
+            cell.try_borrow()
+                .ok()
+                .and_then(|b| b.as_ref().map(|a| a.update_status.clone()))
+                .unwrap_or(UpdateStatus::Idle)
+        });
+        let cmd = show_context_menu(hwnd, &status);
+        let mut show_settings: Option<HWND> = None;
         APP.with(|cell| {
             if let Ok(mut borrow) = cell.try_borrow_mut() {
                 if let Some(app) = borrow.as_mut() {
@@ -1123,10 +1322,13 @@ unsafe extern "system" fn widget_wndproc(
                     if !cursor_inside_hwnd(hwnd) && app.widget.set_hovered(false) {
                         app.render_all();
                     }
-                    app.handle_menu_cmd(cmd);
+                    show_settings = app.handle_context_cmd(cmd);
                 }
             }
         });
+        if let Some(shwnd) = show_settings {
+            present_settings_window(shwnd);
+        }
         return LRESULT(0);
     }
 
@@ -1148,7 +1350,8 @@ unsafe extern "system" fn widget_wndproc(
         }
 
         match msg {
-            WM_APP_TRACK_UPDATED | WM_APP_TIMELINE_UPDATED | WM_APP_LYRICS_UPDATED => {
+            WM_APP_TRACK_UPDATED | WM_APP_TIMELINE_UPDATED | WM_APP_LYRICS_UPDATED
+            | WM_APP_UPDATE_CHANGED => {
                 app.drain_events();
                 Some(LRESULT(0))
             }
@@ -1207,6 +1410,20 @@ unsafe extern "system" fn widget_wndproc(
                             }
                         }
                     }
+                    TIMER_UPDATE_CHECK => {
+                        if !app.preview_mode
+                            && updater::should_auto_check(
+                                app.last_update_check,
+                                updater::now_unix_secs(),
+                            )
+                        {
+                            if let Some(ref u) = app.updater {
+                                if !u.is_busy() {
+                                    u.check(false);
+                                }
+                            }
+                        }
+                    }
                     _ => {}
                 }
                 Some(LRESULT(0))
@@ -1224,7 +1441,7 @@ unsafe extern "system" fn widget_wndproc(
                 }
                 let (x, y) = mouse_xy_dip(lparam, app.widget.scale);
                 let c1 = app.widget.set_hovered(true);
-                let c2 = app.widget.update_button_hover(x, y);
+                let c2 = app.widget.update_button_hover(x, y, app.controls_enabled);
                 if c1 || c2 {
                     app.render_all();
                 }
@@ -1239,36 +1456,58 @@ unsafe extern "system" fn widget_wndproc(
             }
             WM_LBUTTONDOWN => {
                 let (x, y) = mouse_xy_dip(lparam, app.widget.scale);
-                let play_r = taskbar_play_rect(app.widget.width_dip, WIDGET_HEIGHT_DIP);
-                let next_r = taskbar_next_rect(app.widget.width_dip, WIDGET_HEIGHT_DIP);
-                app.widget.press_play = point_in_rect(x, y, play_r);
-                app.widget.press_next = point_in_rect(x, y, next_r);
-                app.widget.press_body = !app.widget.press_play && !app.widget.press_next;
+                if app.controls_enabled {
+                    let prev_r = taskbar_prev_rect(app.widget.width_dip, WIDGET_HEIGHT_DIP);
+                    let play_r = taskbar_play_rect(app.widget.width_dip, WIDGET_HEIGHT_DIP);
+                    let next_r = taskbar_next_rect(app.widget.width_dip, WIDGET_HEIGHT_DIP);
+                    app.widget.press_prev = point_in_rect(x, y, prev_r);
+                    app.widget.press_play = point_in_rect(x, y, play_r);
+                    app.widget.press_next = point_in_rect(x, y, next_r);
+                    app.widget.press_body =
+                        !app.widget.press_prev && !app.widget.press_play && !app.widget.press_next;
+                } else {
+                    app.widget.press_prev = false;
+                    app.widget.press_play = false;
+                    app.widget.press_next = false;
+                    app.widget.press_body = true;
+                }
                 app.render_all();
                 Some(LRESULT(0))
             }
             WM_LBUTTONUP => {
                 let (x, y) = mouse_xy_dip(lparam, app.widget.scale);
+                let prev_r = taskbar_prev_rect(app.widget.width_dip, WIDGET_HEIGHT_DIP);
                 let play_r = taskbar_play_rect(app.widget.width_dip, WIDGET_HEIGHT_DIP);
                 let next_r = taskbar_next_rect(app.widget.width_dip, WIDGET_HEIGHT_DIP);
+                let was_prev = app.widget.press_prev;
                 let was_play = app.widget.press_play;
                 let was_next = app.widget.press_next;
                 let was_body = app.widget.press_body;
+                app.widget.press_prev = false;
                 app.widget.press_play = false;
                 app.widget.press_next = false;
                 app.widget.press_body = false;
 
-                if was_play && point_in_rect(x, y, play_r) {
+                if was_prev && app.controls_enabled && point_in_rect(x, y, prev_r) {
+                    if let Some(ref s) = app.smtc {
+                        s.send(SmtcCommand::SkipPrevious);
+                    }
+                } else if was_play && app.controls_enabled && point_in_rect(x, y, play_r) {
                     if app.preview_mode {
                         app.track.is_playing = !app.track.is_playing;
                     } else if let Some(ref s) = app.smtc {
                         s.send(SmtcCommand::TogglePlayPause);
                     }
-                } else if was_next && point_in_rect(x, y, next_r) {
+                } else if was_next && app.controls_enabled && point_in_rect(x, y, next_r) {
                     if let Some(ref s) = app.smtc {
                         s.send(SmtcCommand::SkipNext);
                     }
-                } else if was_body && !point_in_rect(x, y, play_r) && !point_in_rect(x, y, next_r) {
+                } else if was_body
+                    && (!app.controls_enabled
+                        || (!point_in_rect(x, y, prev_r)
+                            && !point_in_rect(x, y, play_r)
+                            && !point_in_rect(x, y, next_r)))
+                {
                     app.toggle_flyout();
                 }
                 app.render_all();
@@ -1461,12 +1700,62 @@ unsafe fn maximized_work_area(hwnd: HWND, proposed: &RECT) -> Option<RECT> {
     Some(work)
 }
 
+unsafe fn present_settings_window(shwnd: HWND) {
+    if IsIconic(shwnd).as_bool() {
+        let _ = ShowWindow(shwnd, SW_RESTORE);
+    } else {
+        let _ = ShowWindow(shwnd, SW_SHOW);
+    }
+    let _ = SetForegroundWindow(shwnd);
+    APP.with(|cell| {
+        if let Ok(mut borrow) = cell.try_borrow_mut() {
+            if let Some(app) = borrow.as_mut() {
+                let mut cr = RECT::default();
+                if GetClientRect(shwnd, &mut cr).is_ok() {
+                    let w = cr.right - cr.left;
+                    let h = cr.bottom - cr.top;
+                    if w > 0 && h > 0 {
+                        let dpi = GetDpiForWindow(shwnd) as f32;
+                        app.settings_win.resize(&app.ctx, w, h, dpi);
+                    }
+                }
+                app.sync_caret_timer();
+                app.redraw_settings();
+            }
+        }
+    });
+}
+
 unsafe extern "system" fn tray_wndproc(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // Open the modal context menu outside APP's RefCell borrow so re-entrant
+    // messages (timers, updates, WM_NULL) are processed cleanly.
+    if msg == WM_TRAY_ICON && TrayIcon::is_context_click(lparam) {
+        let status = APP.with(|cell| {
+            cell.try_borrow()
+                .ok()
+                .and_then(|b| b.as_ref().map(|a| a.update_status.clone()))
+                .unwrap_or(UpdateStatus::Idle)
+        });
+        let cmd = show_context_menu(hwnd, &status);
+        let mut show_settings: Option<HWND> = None;
+        APP.with(|cell| {
+            if let Ok(mut borrow) = cell.try_borrow_mut() {
+                if let Some(app) = borrow.as_mut() {
+                    show_settings = app.handle_context_cmd(cmd);
+                }
+            }
+        });
+        if let Some(shwnd) = show_settings {
+            present_settings_window(shwnd);
+        }
+        return LRESULT(0);
+    }
+
     let mut show_settings: Option<HWND> = None;
     let handled = APP.with(|cell| {
         let Ok(mut borrow) = cell.try_borrow_mut() else {
@@ -1477,7 +1766,7 @@ unsafe extern "system" fn tray_wndproc(
         };
 
         if msg == WM_TRAY_ICON {
-            if TrayIcon::is_left_click(lparam) || TrayIcon::is_context_click(lparam) {
+            if TrayIcon::is_left_click(lparam) {
                 show_settings = Some(app.prepare_open_settings_window());
                 return Some(LRESULT(0));
             }
@@ -1497,29 +1786,7 @@ unsafe extern "system" fn tray_wndproc(
     });
 
     if let Some(shwnd) = show_settings {
-        if IsIconic(shwnd).as_bool() {
-            let _ = ShowWindow(shwnd, SW_RESTORE);
-        } else {
-            let _ = ShowWindow(shwnd, SW_SHOW);
-        }
-        let _ = SetForegroundWindow(shwnd);
-        APP.with(|cell| {
-            if let Ok(mut borrow) = cell.try_borrow_mut() {
-                if let Some(app) = borrow.as_mut() {
-                    let mut cr = RECT::default();
-                    if GetClientRect(shwnd, &mut cr).is_ok() {
-                        let w = cr.right - cr.left;
-                        let h = cr.bottom - cr.top;
-                        if w > 0 && h > 0 {
-                            let dpi = GetDpiForWindow(shwnd) as f32;
-                            app.settings_win.resize(&app.ctx, w, h, dpi);
-                        }
-                    }
-                    app.sync_caret_timer();
-                    app.redraw_settings();
-                }
-            }
-        });
+        present_settings_window(shwnd);
     }
 
     handled.unwrap_or_else(|| default_wndproc(hwnd, msg, wparam, lparam))
@@ -1690,6 +1957,7 @@ unsafe extern "system" fn settings_wndproc(
                     &app.discovered_apps,
                     &app.allowed_apps,
                     &app.blocked_apps,
+                    &app.update_status,
                 ) {
                     app.redraw_settings();
                 }
@@ -1727,6 +1995,7 @@ unsafe extern "system" fn settings_wndproc(
                     &app.discovered_apps,
                     &app.allowed_apps,
                     &app.blocked_apps,
+                    &app.update_status,
                 );
                 if hit != Some(SettingsAction::FocusCustomInput)
                     && hit != Some(SettingsAction::ClearCustomInput)
@@ -1751,6 +2020,7 @@ unsafe extern "system" fn settings_wndproc(
                     &app.discovered_apps,
                     &app.allowed_apps,
                     &app.blocked_apps,
+                    &app.update_status,
                 ) {
                     if pressed.as_ref() == Some(&action) {
                         hide_hwnd = app.handle_settings_action(action);

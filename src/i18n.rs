@@ -5,11 +5,12 @@ use windows::Win32::Globalization::GetUserDefaultUILanguage;
 
 pub struct Strings {
     pub show_lyrics: &'static str,
+    pub show_controls: &'static str,
+    pub controls_desc: &'static str,
     pub position: &'static str,
     pub pos_left: &'static str,
     pub pos_right: &'static str,
     pub start_with_windows: &'static str,
-    pub open_spotify: &'static str,
     pub refresh_position: &'static str,
     pub exit: &'static str,
     pub nav_general: &'static str,
@@ -59,15 +60,42 @@ pub struct Strings {
     pub language_desc: &'static str,
     pub lang_auto: &'static str,
     pub add_btn: &'static str,
+    pub section_updates: &'static str,
+    pub update_title_idle: &'static str,
+    pub update_title_checking: &'static str,
+    pub update_title_uptodate: &'static str,
+    pub update_title_available: &'static str,
+    pub update_title_downloading: &'static str,
+    pub update_title_installing: &'static str,
+    pub update_title_error: &'static str,
+    pub update_desc_daily: &'static str,
+    pub update_desc_checking: &'static str,
+    pub update_desc_uptodate: &'static str,
+    pub update_desc_available: &'static str,
+    pub update_desc_installing: &'static str,
+    pub update_btn_check: &'static str,
+    pub update_btn_checking: &'static str,
+    pub update_btn_install: &'static str,
+    pub update_last_checked: &'static str,
+    pub update_err_network: &'static str,
+    pub update_err_http: &'static str,
+    pub update_err_invalid: &'static str,
+    pub update_err_io: &'static str,
+    pub toast_update_uptodate: &'static str,
+    pub toast_update_available: &'static str,
+    pub toast_update_error: &'static str,
+    pub menu_settings: &'static str,
+    pub menu_update_install: &'static str,
 }
 
 const TR: Strings = Strings {
     show_lyrics: "Şarkı sözlerini göster",
+    show_controls: "Oynatma butonlarını göster",
+    controls_desc: "Görev çubuğunda geri, oynat/duraklat ve ileri butonları",
     position: "Konum",
     pos_left: "Sol",
     pos_right: "Sağ",
     start_with_windows: "Windows ile başlat",
-    open_spotify: "Spotify'ı aç",
     refresh_position: "Konumu yenile",
     exit: "Çıkış",
     nav_general: "Genel",
@@ -117,15 +145,42 @@ const TR: Strings = Strings {
     language_desc: "Arayüz dili",
     lang_auto: "Otomatik",
     add_btn: "Ekle",
+    section_updates: "Güncellemeler",
+    update_title_idle: "Uygulama güncellemeleri",
+    update_title_checking: "Güncellemeler denetleniyor...",
+    update_title_uptodate: "Nuggetly güncel",
+    update_title_available: "Yeni sürüm mevcut",
+    update_title_downloading: "Güncelleme indiriliyor",
+    update_title_installing: "Güncelleme yükleniyor...",
+    update_title_error: "Güncelleme denetlenemedi",
+    update_desc_daily: "Günde bir otomatik olarak kontrol edilir",
+    update_desc_checking: "GitHub üzerinden en son sürüm sorgulanıyor",
+    update_desc_uptodate: "En son sürümü kullanıyorsunuz",
+    update_desc_available: "Kuruluma hazır yeni sürüm",
+    update_desc_installing: "Uygulama otomatik olarak yeniden başlatılacak",
+    update_btn_check: "Güncellemeyi denetle",
+    update_btn_checking: "Denetleniyor...",
+    update_btn_install: "Şimdi güncelle",
+    update_last_checked: "Son kontrol",
+    update_err_network: "Ağ bağlantısı kurulamadı",
+    update_err_http: "Sunucu yanıtı hatası",
+    update_err_invalid: "Geçersiz güncelleme paketi",
+    update_err_io: "Dosya yazılamadı",
+    toast_update_uptodate: "Nuggetly zaten güncel",
+    toast_update_available: "Yeni güncelleme mevcut!",
+    toast_update_error: "Güncelleme işlemi başarısız oldu",
+    menu_settings: "Ayarlar",
+    menu_update_install: "Güncellemeyi yükle",
 };
 
 const EN: Strings = Strings {
     show_lyrics: "Show synced lyrics",
+    show_controls: "Show playback controls",
+    controls_desc: "Previous, play/pause, and next buttons on taskbar",
     position: "Position",
     pos_left: "Left",
     pos_right: "Right",
     start_with_windows: "Start with Windows",
-    open_spotify: "Open Spotify",
     refresh_position: "Refresh position",
     exit: "Exit",
     nav_general: "General",
@@ -175,6 +230,32 @@ const EN: Strings = Strings {
     language_desc: "Interface language",
     lang_auto: "Auto",
     add_btn: "Add",
+    section_updates: "Updates",
+    update_title_idle: "Application updates",
+    update_title_checking: "Checking for updates...",
+    update_title_uptodate: "Nuggetly is up to date",
+    update_title_available: "Update available",
+    update_title_downloading: "Downloading update",
+    update_title_installing: "Installing update...",
+    update_title_error: "Couldn't check for updates",
+    update_desc_daily: "Checks automatically once a day",
+    update_desc_checking: "Querying latest release from GitHub",
+    update_desc_uptodate: "You're running the latest version",
+    update_desc_available: "Ready to download and install",
+    update_desc_installing: "App will restart automatically",
+    update_btn_check: "Check for updates",
+    update_btn_checking: "Checking...",
+    update_btn_install: "Update now",
+    update_last_checked: "Last checked",
+    update_err_network: "Network connection failed",
+    update_err_http: "Server returned an error",
+    update_err_invalid: "Invalid update package",
+    update_err_io: "Could not write update file",
+    toast_update_uptodate: "Nuggetly is already up to date",
+    toast_update_available: "New update available!",
+    toast_update_error: "Update failed",
+    menu_settings: "Settings",
+    menu_update_install: "Install update",
 };
 
 static LANG_OVERRIDE: AtomicU8 = AtomicU8::new(255); // 255 = uninitialized
@@ -199,7 +280,7 @@ fn system_is_tr() -> bool {
     })
 }
 
-pub fn strings() -> &'static Strings {
+pub fn is_turkish() -> bool {
     let cached = LANG_OVERRIDE.load(Ordering::Relaxed);
     let mode = if cached == 255 {
         let loaded = lang_to_u8(settings::get_language());
@@ -208,12 +289,15 @@ pub fn strings() -> &'static Strings {
     } else {
         cached
     };
-    let is_tr = match mode {
+    match mode {
         1 => true,
         2 => false,
         _ => system_is_tr(),
-    };
-    if is_tr {
+    }
+}
+
+pub fn strings() -> &'static Strings {
+    if is_turkish() {
         &TR
     } else {
         &EN

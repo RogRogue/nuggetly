@@ -1,0 +1,822 @@
+use crate::settings;
+use crate::state::{to_wide_null, AppEvent, WM_APP_UPDATE_CHANGED};
+use serde::Deserialize;
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Networking::WinHttp::{
+    WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
+    WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
+    WinHttpSendRequest, WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE, WINHTTP_FLAG_SECURE,
+    WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+};
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+
+const GITHUB_API_HOST: &str = "api.github.com";
+const GITHUB_LATEST_RELEASE_PATH: &str = "/repos/RogRogue/nuggetly/releases/latest";
+pub const UPDATE_CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
+const MIN_BINARY_SIZE: u64 = 100_000;
+const MAX_BINARY_SIZE: u64 = 50 * 1024 * 1024;
+const MAX_JSON_SIZE: usize = 2 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateInfo {
+    pub version: String,
+    pub tag_name: String,
+    pub download_url: String,
+    pub asset_size: u64,
+    pub html_url: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateErrorKind {
+    Network,
+    HttpStatus(u32),
+    InvalidResponse,
+    AssetNotFound,
+    UntrustedUrl,
+    InvalidBinary,
+    IoFailed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateStatus {
+    Idle,
+    Checking,
+    UpToDate,
+    Available(UpdateInfo),
+    Downloading { version: String, percent: u8 },
+    Installing { version: String },
+    Error(UpdateErrorKind),
+}
+
+#[derive(Deserialize)]
+struct GithubRelease {
+    tag_name: String,
+    #[serde(default)]
+    html_url: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    assets: Vec<GithubAsset>,
+}
+
+#[derive(Deserialize)]
+struct GithubAsset {
+    name: String,
+    browser_download_url: String,
+    #[serde(default)]
+    size: u64,
+}
+
+pub fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+pub fn should_auto_check(last_check_unix: Option<u64>, now_unix: u64) -> bool {
+    match last_check_unix {
+        None => true,
+        Some(last) => now_unix >= last && now_unix.saturating_sub(last) >= UPDATE_CHECK_INTERVAL_SECS,
+    }
+}
+
+pub fn parse_semver(s: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = s.trim();
+    let no_v = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    let core = no_v.split(['-', '+']).next().unwrap_or(no_v).trim();
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = match parts.next() {
+        Some(p) => p.parse::<u64>().ok()?,
+        None => 0,
+    };
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+pub fn is_newer_version(latest: &str, current: &str) -> bool {
+    match (parse_semver(latest), parse_semver(current)) {
+        (Some(l), Some(c)) => l > c,
+        _ => false,
+    }
+}
+
+pub fn split_https_url(url: &str) -> Option<(String, u16, String)> {
+    let rest = url.trim().strip_prefix("https://")?;
+    let (authority, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let (host, port) = match authority.rfind(':') {
+        Some(idx) => {
+            let h = &authority[..idx];
+            let p_str = &authority[idx + 1..];
+            let p = p_str.parse::<u16>().ok()?;
+            (h, p)
+        }
+        None => (authority, 443u16),
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some((host.to_string(), port, path.to_string()))
+}
+
+pub fn is_trusted_download_host(host: &str) -> bool {
+    matches!(
+        host.trim().to_ascii_lowercase().as_str(),
+        "github.com"
+            | "objects.githubusercontent.com"
+            | "release-assets.githubusercontent.com"
+            | "github-releases.githubusercontent.com"
+    )
+}
+
+pub fn validate_downloaded_binary(
+    header: &[u8],
+    total_len: u64,
+    expected_size: u64,
+) -> Result<(), UpdateErrorKind> {
+    if !header.starts_with(b"MZ") {
+        return Err(UpdateErrorKind::InvalidBinary);
+    }
+    if !(MIN_BINARY_SIZE..=MAX_BINARY_SIZE).contains(&total_len) {
+        return Err(UpdateErrorKind::InvalidBinary);
+    }
+    if expected_size > 0 && total_len != expected_size {
+        return Err(UpdateErrorKind::InvalidBinary);
+    }
+    Ok(())
+}
+
+pub fn format_last_checked(last_unix: u64, now_unix: u64, is_tr: bool) -> String {
+    let diff = now_unix.saturating_sub(last_unix);
+    if diff < 60 {
+        return if is_tr {
+            "az önce".to_string()
+        } else {
+            "just now".to_string()
+        };
+    }
+    if diff < 3600 {
+        let m = diff / 60;
+        return if is_tr {
+            format!("{m} dk önce")
+        } else {
+            format!("{m}m ago")
+        };
+    }
+    if diff < 86_400 {
+        let h = diff / 3600;
+        return if is_tr {
+            format!("{h} sa önce")
+        } else {
+            format!("{h}h ago")
+        };
+    }
+    let d = diff / 86_400;
+    if is_tr {
+        format!("{d} gün önce")
+    } else {
+        format!("{d}d ago")
+    }
+}
+
+fn old_exe_path(exe_path: &Path) -> PathBuf {
+    let mut name = exe_path.as_os_str().to_os_string();
+    name.push(".old");
+    PathBuf::from(name)
+}
+
+fn temp_exe_path(exe_path: &Path) -> PathBuf {
+    let mut name = exe_path.as_os_str().to_os_string();
+    name.push(".update.tmp");
+    PathBuf::from(name)
+}
+
+pub fn cleanup_old_binary(after_update: bool) {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let old = old_exe_path(&exe);
+    if !old.exists() {
+        return;
+    }
+    let attempts = if after_update { 15 } else { 1 };
+    for i in 0..attempts {
+        if fs::remove_file(&old).is_ok() || !old.exists() {
+            break;
+        }
+        if i + 1 < attempts {
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+fn winhttp_get_github_json(host: &str, path: &str) -> Result<String, UpdateErrorKind> {
+    unsafe {
+        let ua = to_wide_null(concat!("Nuggetly/", env!("CARGO_PKG_VERSION")));
+        let h_session = WinHttpOpen(
+            PCWSTR(ua.as_ptr()),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            0,
+        );
+        if h_session.is_null() {
+            return Err(UpdateErrorKind::Network);
+        }
+        let _ = WinHttpSetTimeouts(h_session, 10_000, 10_000, 15_000, 20_000);
+
+        let host_w = to_wide_null(host);
+        let h_connect = WinHttpConnect(h_session, PCWSTR(host_w.as_ptr()), 443, 0);
+        if h_connect.is_null() {
+            let _ = WinHttpCloseHandle(h_session);
+            return Err(UpdateErrorKind::Network);
+        }
+
+        let verb_w = to_wide_null("GET");
+        let path_w = to_wide_null(path);
+        let h_request = WinHttpOpenRequest(
+            h_connect,
+            PCWSTR(verb_w.as_ptr()),
+            PCWSTR(path_w.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            std::ptr::null(),
+            WINHTTP_FLAG_SECURE,
+        );
+        if h_request.is_null() {
+            let _ = WinHttpCloseHandle(h_connect);
+            let _ = WinHttpCloseHandle(h_session);
+            return Err(UpdateErrorKind::Network);
+        }
+
+        let hdrs_w = to_wide_null(
+            "Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n",
+        );
+        let _ = WinHttpAddRequestHeaders(
+            h_request,
+            &hdrs_w[..hdrs_w.len() - 1],
+            WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE,
+        );
+
+        let ok = WinHttpSendRequest(h_request, None, None, 0, 0, 0).is_ok()
+            && WinHttpReceiveResponse(h_request, std::ptr::null_mut()).is_ok();
+
+        let result = if !ok {
+            Err(UpdateErrorKind::Network)
+        } else {
+            let mut status_code: u32 = 0;
+            let mut status_size = std::mem::size_of::<u32>() as u32;
+            let status_ok = WinHttpQueryHeaders(
+                h_request,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                PCWSTR::null(),
+                Some(&mut status_code as *mut u32 as *mut _),
+                &mut status_size,
+                std::ptr::null_mut(),
+            )
+            .is_ok();
+
+            if !status_ok {
+                Err(UpdateErrorKind::Network)
+            } else if status_code != 200 {
+                Err(UpdateErrorKind::HttpStatus(status_code))
+            } else {
+                let mut bytes = Vec::with_capacity(4096);
+                let mut read_err = false;
+                loop {
+                    let mut avail: u32 = 0;
+                    if WinHttpQueryDataAvailable(h_request, &mut avail).is_err() {
+                        read_err = true;
+                        break;
+                    }
+                    if avail == 0 {
+                        break;
+                    }
+                    if bytes.len().saturating_add(avail as usize) > MAX_JSON_SIZE {
+                        read_err = true;
+                        break;
+                    }
+                    let start = bytes.len();
+                    bytes.resize(start + avail as usize, 0);
+                    let mut read: u32 = 0;
+                    if WinHttpReadData(
+                        h_request,
+                        bytes[start..].as_mut_ptr() as *mut _,
+                        avail,
+                        &mut read,
+                    )
+                    .is_err()
+                    {
+                        read_err = true;
+                        break;
+                    }
+                    bytes.truncate(start + read as usize);
+                    if read == 0 {
+                        break;
+                    }
+                }
+                if read_err {
+                    Err(UpdateErrorKind::Network)
+                } else {
+                    String::from_utf8(bytes).map_err(|_| UpdateErrorKind::InvalidResponse)
+                }
+            }
+        };
+
+        let _ = WinHttpCloseHandle(h_request);
+        let _ = WinHttpCloseHandle(h_connect);
+        let _ = WinHttpCloseHandle(h_session);
+        result
+    }
+}
+
+fn fetch_latest_release() -> (UpdateStatus, Option<u64>) {
+    let body = match winhttp_get_github_json(GITHUB_API_HOST, GITHUB_LATEST_RELEASE_PATH) {
+        Ok(b) => b,
+        Err(e) => return (UpdateStatus::Error(e), None),
+    };
+    let release: GithubRelease = match serde_json::from_str(&body) {
+        Ok(r) => r,
+        Err(_) => return (UpdateStatus::Error(UpdateErrorKind::InvalidResponse), None),
+    };
+
+    let checked_at = now_unix_secs();
+    settings::set_last_update_check(checked_at);
+
+    if release.draft || release.prerelease {
+        return (UpdateStatus::UpToDate, Some(checked_at));
+    }
+
+    let current = env!("CARGO_PKG_VERSION");
+    if !is_newer_version(&release.tag_name, current) {
+        return (UpdateStatus::UpToDate, Some(checked_at));
+    }
+
+    let asset = release
+        .assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case("nuggetly.exe"))
+        .or_else(|| {
+            release
+                .assets
+                .iter()
+                .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
+        });
+
+    let Some(asset) = asset else {
+        return (UpdateStatus::Error(UpdateErrorKind::AssetNotFound), Some(checked_at));
+    };
+
+    let Some((host, _, _)) = split_https_url(&asset.browser_download_url) else {
+        return (UpdateStatus::Error(UpdateErrorKind::UntrustedUrl), Some(checked_at));
+    };
+    if !is_trusted_download_host(&host) {
+        return (UpdateStatus::Error(UpdateErrorKind::UntrustedUrl), Some(checked_at));
+    }
+
+    let clean_ver = release
+        .tag_name
+        .trim()
+        .strip_prefix('v')
+        .or_else(|| release.tag_name.trim().strip_prefix('V'))
+        .unwrap_or(release.tag_name.trim())
+        .to_string();
+
+    (
+        UpdateStatus::Available(UpdateInfo {
+            version: clean_ver,
+            tag_name: release.tag_name,
+            download_url: asset.browser_download_url.clone(),
+            asset_size: asset.size,
+            html_url: release.html_url,
+        }),
+        Some(checked_at),
+    )
+}
+
+fn winhttp_download_to_file<F>(
+    url: &str,
+    dest_path: &Path,
+    expected_size: u64,
+    mut on_progress: F,
+) -> Result<(), UpdateErrorKind>
+where
+    F: FnMut(u8),
+{
+    let (host, port, path) = split_https_url(url).ok_or(UpdateErrorKind::UntrustedUrl)?;
+    if !is_trusted_download_host(&host) {
+        return Err(UpdateErrorKind::UntrustedUrl);
+    }
+
+    unsafe {
+        let ua = to_wide_null(concat!("Nuggetly/", env!("CARGO_PKG_VERSION")));
+        let h_session = WinHttpOpen(
+            PCWSTR(ua.as_ptr()),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            0,
+        );
+        if h_session.is_null() {
+            return Err(UpdateErrorKind::Network);
+        }
+        let _ = WinHttpSetTimeouts(h_session, 10_000, 10_000, 15_000, 60_000);
+
+        let host_w = to_wide_null(&host);
+        let h_connect = WinHttpConnect(h_session, PCWSTR(host_w.as_ptr()), port, 0);
+        if h_connect.is_null() {
+            let _ = WinHttpCloseHandle(h_session);
+            return Err(UpdateErrorKind::Network);
+        }
+
+        let verb_w = to_wide_null("GET");
+        let path_w = to_wide_null(&path);
+        let h_request = WinHttpOpenRequest(
+            h_connect,
+            PCWSTR(verb_w.as_ptr()),
+            PCWSTR(path_w.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            std::ptr::null(),
+            WINHTTP_FLAG_SECURE,
+        );
+        if h_request.is_null() {
+            let _ = WinHttpCloseHandle(h_connect);
+            let _ = WinHttpCloseHandle(h_session);
+            return Err(UpdateErrorKind::Network);
+        }
+
+        let res = (|| -> Result<(), UpdateErrorKind> {
+            let ok = WinHttpSendRequest(h_request, None, None, 0, 0, 0).is_ok()
+                && WinHttpReceiveResponse(h_request, std::ptr::null_mut()).is_ok();
+            if !ok {
+                return Err(UpdateErrorKind::Network);
+            }
+
+            let mut status_code: u32 = 0;
+            let mut status_size = std::mem::size_of::<u32>() as u32;
+            let status_ok = WinHttpQueryHeaders(
+                h_request,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                PCWSTR::null(),
+                Some(&mut status_code as *mut u32 as *mut _),
+                &mut status_size,
+                std::ptr::null_mut(),
+            )
+            .is_ok();
+            if !status_ok {
+                return Err(UpdateErrorKind::Network);
+            }
+            if status_code != 200 {
+                return Err(UpdateErrorKind::HttpStatus(status_code));
+            }
+
+            let mut content_len: u32 = 0;
+            let mut cl_size = std::mem::size_of::<u32>() as u32;
+            let total_expected = if WinHttpQueryHeaders(
+                h_request,
+                WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                PCWSTR::null(),
+                Some(&mut content_len as *mut u32 as *mut _),
+                &mut cl_size,
+                std::ptr::null_mut(),
+            )
+            .is_ok()
+                && content_len > 0
+            {
+                content_len as u64
+            } else {
+                expected_size
+            };
+
+            let mut file = File::create(dest_path).map_err(|_| UpdateErrorKind::IoFailed)?;
+            let mut buf = vec![0u8; 32 * 1024];
+            let mut header = [0u8; 2];
+            let mut header_len = 0usize;
+            let mut total_written = 0u64;
+            let mut last_pct = 0u8;
+            let mut last_emit = Instant::now();
+
+            loop {
+                let mut avail: u32 = 0;
+                if WinHttpQueryDataAvailable(h_request, &mut avail).is_err() {
+                    return Err(UpdateErrorKind::Network);
+                }
+                if avail == 0 {
+                    break;
+                }
+                let to_read = (avail as usize).min(buf.len()) as u32;
+                let mut read: u32 = 0;
+                if WinHttpReadData(h_request, buf.as_mut_ptr() as *mut _, to_read, &mut read)
+                    .is_err()
+                {
+                    return Err(UpdateErrorKind::Network);
+                }
+                if read == 0 {
+                    break;
+                }
+                let chunk = &buf[..read as usize];
+                if header_len < 2 {
+                    let take = (2 - header_len).min(chunk.len());
+                    header[header_len..header_len + take].copy_from_slice(&chunk[..take]);
+                    header_len += take;
+                    if header_len == 2 && &header != b"MZ" {
+                        return Err(UpdateErrorKind::InvalidBinary);
+                    }
+                }
+                total_written = total_written.saturating_add(chunk.len() as u64);
+                if total_written > MAX_BINARY_SIZE {
+                    return Err(UpdateErrorKind::InvalidBinary);
+                }
+                file.write_all(chunk).map_err(|_| UpdateErrorKind::IoFailed)?;
+
+                if total_expected > 0 {
+                    let pct = ((total_written.saturating_mul(100)) / total_expected).min(100) as u8;
+                    if pct >= last_pct.saturating_add(2)
+                        || last_emit.elapsed() >= Duration::from_millis(120)
+                    {
+                        last_pct = pct;
+                        last_emit = Instant::now();
+                        on_progress(pct);
+                    }
+                }
+            }
+
+            file.flush().map_err(|_| UpdateErrorKind::IoFailed)?;
+            drop(file);
+
+            validate_downloaded_binary(&header[..header_len], total_written, expected_size)?;
+            on_progress(100);
+            Ok(())
+        })();
+
+        let _ = WinHttpCloseHandle(h_request);
+        let _ = WinHttpCloseHandle(h_connect);
+        let _ = WinHttpCloseHandle(h_session);
+
+        if res.is_err() {
+            let _ = fs::remove_file(dest_path);
+        }
+        res
+    }
+}
+
+fn install_downloaded_binary(new_path: &Path) -> Result<PathBuf, UpdateErrorKind> {
+    let exe_path = std::env::current_exe().map_err(|_| UpdateErrorKind::IoFailed)?;
+    let old_path = old_exe_path(&exe_path);
+
+    if old_path.exists() {
+        let _ = fs::remove_file(&old_path);
+    }
+
+    fs::rename(&exe_path, &old_path).map_err(|_| {
+        let _ = fs::remove_file(new_path);
+        UpdateErrorKind::IoFailed
+    })?;
+
+    if fs::rename(new_path, &exe_path).is_err() {
+        let _ = fs::rename(&old_path, &exe_path);
+        let _ = fs::remove_file(new_path);
+        return Err(UpdateErrorKind::IoFailed);
+    }
+
+    Ok(exe_path)
+}
+
+#[derive(Clone)]
+pub struct UpdaterHandle {
+    notify_hwnd_raw: usize,
+    event_tx: Sender<AppEvent>,
+    busy: Arc<AtomicBool>,
+}
+
+impl UpdaterHandle {
+    pub fn is_busy(&self) -> bool {
+        self.busy.load(Ordering::SeqCst)
+    }
+
+    fn emit(&self, ev: AppEvent) {
+        let _ = self.event_tx.send(ev);
+        unsafe {
+            let _ = PostMessageW(
+                HWND(self.notify_hwnd_raw as *mut _),
+                WM_APP_UPDATE_CHANGED,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    }
+
+    pub fn check(&self, manual: bool) {
+        if self
+            .busy
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let handle = self.clone();
+        thread::spawn(move || {
+            handle.emit(AppEvent::UpdateStatusChanged {
+                status: UpdateStatus::Checking,
+                last_check_unix: None,
+                manual,
+            });
+            let (status, checked_at) = fetch_latest_release();
+            handle.busy.store(false, Ordering::SeqCst);
+            handle.emit(AppEvent::UpdateStatusChanged {
+                status,
+                last_check_unix: checked_at,
+                manual,
+            });
+        });
+    }
+
+    pub fn download_and_install(&self, info: UpdateInfo) {
+        if self
+            .busy
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let handle = self.clone();
+        thread::spawn(move || {
+            let ver = info.version.clone();
+            handle.emit(AppEvent::UpdateStatusChanged {
+                status: UpdateStatus::Downloading {
+                    version: ver.clone(),
+                    percent: 0,
+                },
+                last_check_unix: None,
+                manual: true,
+            });
+
+            let Ok(exe_path) = std::env::current_exe() else {
+                handle.busy.store(false, Ordering::SeqCst);
+                handle.emit(AppEvent::UpdateStatusChanged {
+                    status: UpdateStatus::Error(UpdateErrorKind::IoFailed),
+                    last_check_unix: None,
+                    manual: true,
+                });
+                return;
+            };
+            let tmp_path = temp_exe_path(&exe_path);
+
+            let dl_res =
+                winhttp_download_to_file(&info.download_url, &tmp_path, info.asset_size, |pct| {
+                    handle.emit(AppEvent::UpdateStatusChanged {
+                        status: UpdateStatus::Downloading {
+                            version: ver.clone(),
+                            percent: pct,
+                        },
+                        last_check_unix: None,
+                        manual: true,
+                    });
+                });
+
+            if let Err(err) = dl_res {
+                handle.busy.store(false, Ordering::SeqCst);
+                handle.emit(AppEvent::UpdateStatusChanged {
+                    status: UpdateStatus::Error(err),
+                    last_check_unix: None,
+                    manual: true,
+                });
+                return;
+            }
+
+            handle.emit(AppEvent::UpdateStatusChanged {
+                status: UpdateStatus::Installing {
+                    version: ver.clone(),
+                },
+                last_check_unix: None,
+                manual: true,
+            });
+
+            match install_downloaded_binary(&tmp_path) {
+                Ok(new_exe) => {
+                    handle.busy.store(false, Ordering::SeqCst);
+                    handle.emit(AppEvent::UpdateReadyToRestart { exe_path: new_exe });
+                }
+                Err(err) => {
+                    handle.busy.store(false, Ordering::SeqCst);
+                    handle.emit(AppEvent::UpdateStatusChanged {
+                        status: UpdateStatus::Error(err),
+                        last_check_unix: None,
+                        manual: true,
+                    });
+                }
+            }
+        });
+    }
+}
+
+pub fn start_updater_service(notify_hwnd: HWND, event_tx: Sender<AppEvent>) -> UpdaterHandle {
+    UpdaterHandle {
+        notify_hwnd_raw: notify_hwnd.0 as usize,
+        event_tx,
+        busy: Arc::new(AtomicBool::new(false)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semver_parsing_and_comparison() {
+        assert_eq!(parse_semver("v1.0.0"), Some((1, 0, 0)));
+        assert_eq!(parse_semver("V2.3.4-beta.1"), Some((2, 3, 4)));
+        assert_eq!(parse_semver("1.2"), Some((1, 2, 0)));
+        assert_eq!(parse_semver("invalid"), None);
+        assert_eq!(parse_semver("1.2.3.4"), None);
+
+        assert!(is_newer_version("v1.1.0", "1.0.0"));
+        assert!(is_newer_version("v1.0.1", "1.0.0"));
+        assert!(is_newer_version("v2.0.0", "1.9.9"));
+        assert!(!is_newer_version("v1.0.0", "1.0.0"));
+        assert!(!is_newer_version("v0.9.9", "1.0.0"));
+    }
+
+    #[test]
+    fn url_splitting_and_trust() {
+        assert!(split_https_url("http://github.com/a/b").is_none());
+        let (h, p, path) =
+            split_https_url("https://github.com/RogRogue/nuggetly/releases/download/v1.1.0/nuggetly.exe")
+                .unwrap();
+        assert_eq!(h, "github.com");
+        assert_eq!(p, 443);
+        assert_eq!(path, "/RogRogue/nuggetly/releases/download/v1.1.0/nuggetly.exe");
+
+        assert!(is_trusted_download_host("github.com"));
+        assert!(is_trusted_download_host("OBJECTS.GITHUBUSERCONTENT.COM"));
+        assert!(is_trusted_download_host("release-assets.githubusercontent.com"));
+        assert!(is_trusted_download_host("github-releases.githubusercontent.com"));
+        assert!(!is_trusted_download_host("evil.example.com"));
+        assert!(!is_trusted_download_host("github.com.evil.com"));
+    }
+
+    #[test]
+    fn daily_check_schedule() {
+        assert!(should_auto_check(None, 1_000_000));
+        assert!(!should_auto_check(Some(1_000_000), 1_000_000 + 3600));
+        assert!(!should_auto_check(Some(1_000_000), 1_000_000 + 86_399));
+        assert!(should_auto_check(Some(1_000_000), 1_000_000 + 86_400));
+        assert!(!should_auto_check(Some(1_000_500), 1_000_000));
+    }
+
+    #[test]
+    fn pe_magic_and_size_validation() {
+        assert!(validate_downloaded_binary(b"MZ", 900_000, 900_000).is_ok());
+        assert!(validate_downloaded_binary(b"MZ", 900_000, 0).is_ok());
+        assert_eq!(
+            validate_downloaded_binary(b"PK", 900_000, 900_000),
+            Err(UpdateErrorKind::InvalidBinary)
+        );
+        assert_eq!(
+            validate_downloaded_binary(b"MZ", 50_000, 50_000),
+            Err(UpdateErrorKind::InvalidBinary)
+        );
+        assert_eq!(
+            validate_downloaded_binary(b"MZ", 900_000, 900_001),
+            Err(UpdateErrorKind::InvalidBinary)
+        );
+    }
+
+    #[test]
+    fn format_last_checked_labels() {
+        assert_eq!(format_last_checked(1000, 1020, true), "az önce");
+        assert_eq!(format_last_checked(1000, 1020, false), "just now");
+        assert_eq!(format_last_checked(1000, 1300, true), "5 dk önce");
+        assert_eq!(format_last_checked(1000, 1300, false), "5m ago");
+        assert_eq!(format_last_checked(1000, 8200, true), "2 sa önce");
+        assert_eq!(format_last_checked(1000, 8200, false), "2h ago");
+        assert_eq!(format_last_checked(1000, 1000 + 3 * 86_400, true), "3 gün önce");
+        assert_eq!(format_last_checked(1000, 1000 + 3 * 86_400, false), "3d ago");
+    }
+}

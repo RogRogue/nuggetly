@@ -1,6 +1,6 @@
 use crate::renderer::{
-    draw_taskbar_widget, point_in_rect, taskbar_next_rect, taskbar_play_rect, LayeredSurface,
-    MarqueeState, RenderContext, TaskbarDrawParams,
+    draw_taskbar_widget, point_in_rect, taskbar_next_rect, taskbar_play_rect, taskbar_prev_rect,
+    LayeredSurface, MarqueeState, RenderContext, TaskbarDrawParams,
 };
 use crate::settings::{self, WidgetPosition};
 use crate::state::to_wide_null;
@@ -17,8 +17,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
-pub const COMPACT_WIDTH_DIP: f32 = 286.0;
-pub const EXPANDED_WIDTH_DIP: f32 = 344.0;
+pub const COMPACT_WIDTH_DIP: f32 = 316.0;
+pub const EXPANDED_WIDTH_DIP: f32 = 374.0;
+pub const COMPACT_MINIMAL_WIDTH_DIP: f32 = 228.0;
+pub const EXPANDED_MINIMAL_WIDTH_DIP: f32 = 286.0;
 pub const WIDGET_HEIGHT_DIP: f32 = 40.0;
 pub const LEFT_MARGIN_DIP: f32 = 12.0;
 
@@ -40,6 +42,8 @@ pub struct TaskbarWidget {
     pub hover_anim_target: f32,
     pub hover_anim_start: Option<Instant>,
     pub hover_anim_from: f32,
+    pub hover_prev: bool,
+    pub press_prev: bool,
     pub hover_play: bool,
     pub press_play: bool,
     pub hover_next: bool,
@@ -134,6 +138,8 @@ impl TaskbarWidget {
                 hover_anim_target: 0.0,
                 hover_anim_start: None,
                 hover_anim_from: 0.0,
+                hover_prev: false,
+                press_prev: false,
                 hover_play: false,
                 press_play: false,
                 hover_next: false,
@@ -275,6 +281,8 @@ impl TaskbarWidget {
             self.is_hovered = false;
             self.hover_alpha = 0.0;
             self.hover_anim_start = None;
+            self.hover_prev = false;
+            self.press_prev = false;
             self.hover_play = false;
             self.press_play = false;
             self.hover_next = false;
@@ -295,6 +303,8 @@ impl TaskbarWidget {
         self.hover_anim_target = if hovered { 1.0 } else { 0.0 };
         self.hover_anim_start = Some(Instant::now());
         if !hovered {
+            self.hover_prev = false;
+            self.press_prev = false;
             self.hover_play = false;
             self.press_play = false;
             self.hover_next = false;
@@ -304,10 +314,18 @@ impl TaskbarWidget {
         true
     }
 
-    pub fn update_button_hover(&mut self, x_dip: f32, y_dip: f32) -> bool {
-        let hp = point_in_rect(x_dip, y_dip, taskbar_play_rect(self.width_dip, WIDGET_HEIGHT_DIP));
-        let hn = point_in_rect(x_dip, y_dip, taskbar_next_rect(self.width_dip, WIDGET_HEIGHT_DIP));
-        let changed = hp != self.hover_play || hn != self.hover_next;
+    pub fn update_button_hover(&mut self, x_dip: f32, y_dip: f32, show_controls: bool) -> bool {
+        let (hr, hp, hn) = if show_controls {
+            (
+                point_in_rect(x_dip, y_dip, taskbar_prev_rect(self.width_dip, WIDGET_HEIGHT_DIP)),
+                point_in_rect(x_dip, y_dip, taskbar_play_rect(self.width_dip, WIDGET_HEIGHT_DIP)),
+                point_in_rect(x_dip, y_dip, taskbar_next_rect(self.width_dip, WIDGET_HEIGHT_DIP)),
+            )
+        } else {
+            (false, false, false)
+        };
+        let changed = hr != self.hover_prev || hp != self.hover_play || hn != self.hover_next;
+        self.hover_prev = hr;
         self.hover_play = hp;
         self.hover_next = hn;
         changed
@@ -320,6 +338,7 @@ impl TaskbarWidget {
         title: &str,
         artist: &str,
         lyrics_mode: bool,
+        show_controls: bool,
         bottom_text: &str,
         bottom_is_instrumental: bool,
         is_playing: bool,
@@ -407,6 +426,9 @@ impl TaskbarWidget {
                 bottom_is_instrumental,
                 is_playing,
                 hover_alpha: self.hover_alpha,
+                show_controls,
+                hover_prev: self.hover_prev,
+                press_prev: self.press_prev,
                 hover_play: self.hover_play,
                 press_play: self.press_play,
                 hover_next: self.hover_next,

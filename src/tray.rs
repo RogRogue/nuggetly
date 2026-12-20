@@ -1,6 +1,7 @@
 use crate::i18n;
 use crate::settings::{self, WidgetPosition};
 use crate::state::{to_wide_null, WM_TRAY_ICON};
+use crate::updater::UpdateStatus;
 use windows::core::{PCSTR, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
@@ -10,18 +11,21 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
     DestroyWindow, GetCursorPos, PostMessageW, RegisterClassW, RegisterWindowMessageW,
-    SetForegroundWindow, TrackPopupMenuEx, HICON, HWND_MESSAGE, MF_CHECKED, MF_POPUP, MF_SEPARATOR,
-    MF_STRING, MF_UNCHECKED, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
+    SetForegroundWindow, SetMenuDefaultItem, TrackPopupMenuEx, HICON, MF_CHECKED, MF_GRAYED,
+    MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 pub const CMD_LYRICS: u32 = 1;
 pub const CMD_STARTUP: u32 = 2;
-pub const CMD_OPEN_SPOTIFY: u32 = 3;
 pub const CMD_REFRESH: u32 = 4;
 pub const CMD_EXIT: u32 = 5;
 pub const CMD_POS_LEFT: u32 = 6;
 pub const CMD_POS_RIGHT: u32 = 7;
+pub const CMD_CONTROLS: u32 = 8;
+pub const CMD_SETTINGS: u32 = 9;
+pub const CMD_UPDATE: u32 = 10;
 
 pub struct TrayIcon {
     pub hwnd: HWND,
@@ -44,16 +48,18 @@ impl TrayIcon {
             };
             let _ = RegisterClassW(&wc);
 
+            // Hidden top-level tool window (NOT HWND_MESSAGE) so TrackPopupMenuEx
+            // foreground/dismissal and TaskbarCreated broadcasts work properly.
             let hwnd = CreateWindowExW(
-                WINDOW_EX_STYLE(0),
+                WS_EX_TOOLWINDOW,
                 PCWSTR(class_name.as_ptr()),
                 PCWSTR::null(),
-                WINDOW_STYLE(0),
+                WS_POPUP,
                 0,
                 0,
                 0,
                 0,
-                HWND_MESSAGE,
+                HWND::default(),
                 None,
                 hinst,
                 None,
@@ -128,11 +134,11 @@ pub fn enable_dark_menus() {
         let Ok(hmod) = LoadLibraryW(PCWSTR(uxtheme.as_ptr())) else {
             return;
         };
-        // Ordinal 135: SetPreferredAppMode(ForceDark = 2)
+        // Ordinal 135: SetPreferredAppMode(AllowDark = 1) so menus follow Windows theme
         if let Some(proc_fn) = GetProcAddress(hmod, PCSTR(135usize as *const u8)) {
             let set_preferred_app_mode: unsafe extern "system" fn(i32) -> i32 =
                 std::mem::transmute(proc_fn);
-            let _ = set_preferred_app_mode(2);
+            let _ = set_preferred_app_mode(1);
         }
         // Ordinal 136: FlushMenuThemes()
         if let Some(proc_fn) = GetProcAddress(hmod, PCSTR(136usize as *const u8)) {
@@ -142,7 +148,7 @@ pub fn enable_dark_menus() {
     }
 }
 
-pub fn show_context_menu(owner_hwnd: HWND) -> u32 {
+pub fn show_context_menu(owner_hwnd: HWND, update_status: &UpdateStatus) -> u32 {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
             return 0;
@@ -156,6 +162,12 @@ pub fn show_context_menu(owner_hwnd: HWND) -> u32 {
             } else {
                 MF_UNCHECKED
             };
+        let controls_flags = MF_STRING
+            | if settings::get_show_controls() {
+                MF_CHECKED
+            } else {
+                MF_UNCHECKED
+            };
         let startup_flags = MF_STRING
             | if settings::is_startup_enabled() {
                 MF_CHECKED
@@ -163,11 +175,28 @@ pub fn show_context_menu(owner_hwnd: HWND) -> u32 {
                 MF_UNCHECKED
             };
 
+        // 1. Primary section
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_SETTINGS as usize,
+            PCWSTR(to_wide_null(s.menu_settings).as_ptr()),
+        );
+        let _ = SetMenuDefaultItem(menu, CMD_SETTINGS, 0);
+
+        // 2. Widget & layout section
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(
             menu,
             lyrics_flags,
             CMD_LYRICS as usize,
             PCWSTR(to_wide_null(s.show_lyrics).as_ptr()),
+        );
+        let _ = AppendMenuW(
+            menu,
+            controls_flags,
+            CMD_CONTROLS as usize,
+            PCWSTR(to_wide_null(s.show_controls).as_ptr()),
         );
 
         if let Ok(pos_menu) = CreatePopupMenu() {
@@ -202,25 +231,48 @@ pub fn show_context_menu(owner_hwnd: HWND) -> u32 {
                 PCWSTR(to_wide_null(s.position).as_ptr()),
             );
         }
-
-        let _ = AppendMenuW(
-            menu,
-            startup_flags,
-            CMD_STARTUP as usize,
-            PCWSTR(to_wide_null(s.start_with_windows).as_ptr()),
-        );
-        let _ = AppendMenuW(
-            menu,
-            MF_STRING,
-            CMD_OPEN_SPOTIFY as usize,
-            PCWSTR(to_wide_null(s.open_spotify).as_ptr()),
-        );
         let _ = AppendMenuW(
             menu,
             MF_STRING,
             CMD_REFRESH as usize,
             PCWSTR(to_wide_null(s.refresh_position).as_ptr()),
         );
+
+        // 3. System & update section
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(
+            menu,
+            startup_flags,
+            CMD_STARTUP as usize,
+            PCWSTR(to_wide_null(s.start_with_windows).as_ptr()),
+        );
+
+        let (update_label, update_flags) = match update_status {
+            UpdateStatus::Available(info) => (
+                format!("{} (v{})", s.menu_update_install, info.version),
+                MF_STRING,
+            ),
+            UpdateStatus::Checking => (s.update_btn_checking.to_string(), MF_STRING | MF_GRAYED),
+            UpdateStatus::Downloading { percent, .. } => (
+                format!("{} ({percent}%)", s.update_title_downloading),
+                MF_STRING | MF_GRAYED,
+            ),
+            UpdateStatus::Installing { .. } => (
+                s.update_title_installing.to_string(),
+                MF_STRING | MF_GRAYED,
+            ),
+            UpdateStatus::Idle | UpdateStatus::UpToDate | UpdateStatus::Error(_) => {
+                (s.update_btn_check.to_string(), MF_STRING)
+            }
+        };
+        let _ = AppendMenuW(
+            menu,
+            update_flags,
+            CMD_UPDATE as usize,
+            PCWSTR(to_wide_null(&update_label).as_ptr()),
+        );
+
+        // 4. Exit
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(
             menu,
