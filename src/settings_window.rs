@@ -250,7 +250,8 @@ impl Theme {
 pub struct SettingsWindow {
     pub hwnd: HWND,
     surface: LayeredSurface,
-    app_icon_bmp: Option<ID2D1Bitmap>,
+    app_icon_title_bmp: Option<ID2D1Bitmap>,
+    app_icon_hero_bmp: Option<ID2D1Bitmap>,
     hicon_big: (HICON, bool),
     hicon_small: (HICON, bool),
     pub width_dip: f32,
@@ -393,12 +394,14 @@ impl SettingsWindow {
             let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_SMALL as usize), LPARAM(hicon_small.0 .0 as isize));
 
             let surface = LayeredSurface::new(ctx, w_px.max(1), h_px.max(1), dpi)?;
-            let app_icon_bmp = create_d2d_app_icon(&surface.rt, 128);
+            let app_icon_title_bmp = create_d2d_app_icon(&surface.rt, (19.0 * scale).round().max(16.0) as u32);
+            let app_icon_hero_bmp = create_d2d_app_icon(&surface.rt, (44.0 * scale).round().max(32.0) as u32);
 
             Ok(Self {
                 hwnd,
                 surface,
-                app_icon_bmp,
+                app_icon_title_bmp,
+                app_icon_hero_bmp,
                 hicon_big,
                 hicon_small,
                 width_dip: SETTINGS_INIT_W_DIP,
@@ -523,7 +526,10 @@ impl SettingsWindow {
         self.clamp_scroll();
         if self.surface.width != w || self.surface.height != h || (self.surface.dpi - dpi).abs() > 0.5 {
             if let Ok(new_surface) = LayeredSurface::new(ctx, w, h, dpi) {
-                self.app_icon_bmp = create_d2d_app_icon(&new_surface.rt, 128);
+                self.app_icon_title_bmp =
+                    create_d2d_app_icon(&new_surface.rt, (19.0 * scale).round().max(16.0) as u32);
+                self.app_icon_hero_bmp =
+                    create_d2d_app_icon(&new_surface.rt, (44.0 * scale).round().max(32.0) as u32);
                 self.surface = new_surface;
             }
         }
@@ -1148,7 +1154,8 @@ impl SettingsWindow {
 
 impl Drop for SettingsWindow {
     fn drop(&mut self) {
-        self.app_icon_bmp = None;
+        self.app_icon_title_bmp = None;
+        self.app_icon_hero_bmp = None;
         unsafe {
             if self.hicon_big.1 && !self.hicon_big.0.is_invalid() {
                 let _ = DestroyIcon(self.hicon_big.0);
@@ -1464,8 +1471,8 @@ fn draw_settings(
             rt.FillRectangle(&full_r, &og);
         }
 
-        // Titlebar icon (original Fluent 2 app icon) + title text
-        draw_app_icon_bmp(rt, win.app_icon_bmp.as_ref(), 25.0, 24.0, 19.0);
+        // Titlebar icon (exact 1:1 DPI Fluent 2 app icon) + title text
+        draw_app_icon_bmp(rt, win.app_icon_title_bmp.as_ref(), 25.0, 24.0, 19.0);
         draw_simple_text(
             rt,
             "Spotify Taskbar Widget",
@@ -2844,7 +2851,7 @@ fn draw_about_tab(
     let hero_y = TITLEBAR_H + 54.0;
     let hero_h = 84.0;
     draw_card_shell(rt, card_rect(cx, cw, hero_y, hero_h), 0.0, 0.0, theme);
-    draw_app_icon_bmp(rt, win.app_icon_bmp.as_ref(), cx + 40.0, hero_y + hero_h * 0.5, 44.0);
+    draw_app_icon_bmp(rt, win.app_icon_hero_bmp.as_ref(), cx + 40.0, hero_y + hero_h * 0.5, 44.0);
     draw_simple_text(
         rt,
         "Spotify Taskbar Widget",

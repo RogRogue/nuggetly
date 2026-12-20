@@ -74,10 +74,17 @@ mod tests {
 
     #[test]
     fn icon_dib_lengths_valid() {
-        for s in [16usize, 32, 48, 64] {
+        for s in [16usize, 32, 48, 64, 128] {
             let dib = build_icon_dib(s);
             let mask_stride = ((s + 31) / 32) * 4;
             assert_eq!(dib.len(), 40 + s * s * 4 + mask_stride * s);
         }
+    }
+
+    #[test]
+    #[ignore]
+    fn export_raw_256_bgra() {
+        let px = render_icon_bgra(256, false);
+        std::fs::write("docs/icon_256.bgra", &px).expect("failed to write raw icon");
     }
 }

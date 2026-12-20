@@ -96,15 +96,15 @@ fn blend_over(dst: &mut [f32; 4], src_r: f32, src_g: f32, src_b: f32, src_a: f32
 fn sample_icon(u: f32, v: f32, px_aa: f32) -> [f32; 4] {
     let mut col = [0.0_f32; 4];
 
-    // 1. Subtle soft ground drop shadow below the squircle
-    let d_shadow = sd_rounded_box(u, v - 0.022, 0.5, 0.5, 0.435, 0.435, 0.22);
-    let sh_a = (1.0 - smoothstep(-0.01, 0.055, d_shadow)) * 0.26;
+    // 1. Tight crisp bottom drop shadow below the squircle (no fuzzy side/top halo)
+    let d_shadow = sd_rounded_box(u, v - 0.018, 0.5, 0.492, 0.445, 0.445, 0.228);
+    let sh_a = (1.0 - smoothstep(-0.004, 0.032, d_shadow)) * 0.22 * smoothstep(0.35, 0.85, v);
     if sh_a > 0.001 {
-        blend_over(&mut col, 0.03, 0.06, 0.14, sh_a);
+        blend_over(&mut col, 0.06, 0.01, 0.04, sh_a);
     }
 
-    // 2. Base squircle with rich Cobalt -> Azure -> Aqua-Teal Fluent 2 gradient
-    let d_sq = sd_rounded_box(u, v, 0.5, 0.488, 0.435, 0.435, 0.225);
+    // 2. Base squircle with rich Rose-Magenta -> Coral-Pink -> Sunset-Orange Fluent 2 gradient
+    let d_sq = sd_rounded_box(u, v, 0.5, 0.492, 0.455, 0.455, 0.235);
     let sq_a = 1.0 - smoothstep(-px_aa, px_aa, d_sq);
     if sq_a <= 0.001 {
         return col;
@@ -145,10 +145,10 @@ fn sample_icon(u: f32, v: f32, px_aa: f32) -> [f32; 4] {
     bg = lerp(bg, 0.03, depth * 0.55);
     bb = lerp(bb, 0.12, depth * 0.40);
 
-    // 1px specular inner glass rim along squircle edge
-    let rim_mask = 1.0 - smoothstep(0.0, 0.024, (d_sq + 0.012).abs());
-    let rim_light = clamp01(1.15 - (u + v) * 0.75);
-    let rim_a = rim_mask * (0.14 + rim_light * 0.34);
+    // Crisp 1px specular inner glass rim along squircle edge
+    let rim_mask = 1.0 - smoothstep(0.0, 0.011, (d_sq + 0.007).abs());
+    let rim_light = clamp01(1.18 - (u + v) * 0.72);
+    let rim_a = rim_mask * (0.16 + rim_light * 0.42);
     br = lerp(br, 1.0, rim_a);
     bg = lerp(bg, 1.0, rim_a);
     bb = lerp(bb, 1.0, rim_a);
@@ -158,25 +158,25 @@ fn sample_icon(u: f32, v: f32, px_aa: f32) -> [f32; 4] {
     // Clip all interior layers to the squircle
     let mut inner = [0.0_f32; 4];
 
-    // 3. Subtle horizontal taskbar dock pill anchored near bottom of squircle
-    let d_dock = sd_rounded_box(u, v, 0.50, 0.805, 0.215, 0.028, 0.028);
-    let dock_a = (1.0 - smoothstep(-px_aa, px_aa, d_dock)) * 0.36;
+    // 3. Crisp horizontal taskbar dock pill anchored near bottom of squircle
+    let d_dock = sd_rounded_box(u, v, 0.50, 0.812, 0.210, 0.024, 0.024);
+    let dock_a = (1.0 - smoothstep(-px_aa, px_aa, d_dock)) * 0.42;
     if dock_a > 0.001 {
-        blend_over(&mut inner, 1.0, 0.94, 0.95, dock_a);
+        blend_over(&mut inner, 1.0, 0.95, 0.96, dock_a);
     }
 
     // 4. Three sculpted vertical equalizer / sound-wave bars (left-center)
     let bars: [(f32, f32, f32); 3] = [
-        (0.275, 0.470, 0.115), // left short bar
-        (0.390, 0.455, 0.205), // middle tall bar
-        (0.505, 0.475, 0.145), // right medium bar
+        (0.268, 0.468, 0.118), // left short bar
+        (0.386, 0.452, 0.208), // middle tall bar
+        (0.504, 0.472, 0.146), // right medium bar
     ];
-    let bar_hw = 0.041;
+    let bar_hw = 0.042;
 
-    // Soft warm burgundy shadows for the 3 bars
+    // Tight crisp shadows for the 3 bars
     for (bx, by, bhh) in bars {
-        let d_bsh = sd_rounded_box(u - 0.010, v - 0.026, bx, by, bar_hw, bhh, bar_hw);
-        let bsh_a = (1.0 - smoothstep(-0.01, 0.048, d_bsh)) * 0.26;
+        let d_bsh = sd_rounded_box(u - 0.008, v - 0.018, bx, by, bar_hw, bhh, bar_hw);
+        let bsh_a = (1.0 - smoothstep(-0.004, 0.024, d_bsh)) * 0.24;
         if bsh_a > 0.001 {
             blend_over(&mut inner, 0.24, 0.03, 0.10, bsh_a);
         }
@@ -189,47 +189,47 @@ fn sample_icon(u: f32, v: f32, px_aa: f32) -> [f32; 4] {
             let vy = clamp01((v - (by - bhh)) / (bhh * 2.0));
             let tint = i as f32 * 0.05;
             let cr = 1.0;
-            let cg = lerp(1.0, 0.90 - tint * 0.3, vy * 0.65);
-            let cb = lerp(1.0, 0.87 - tint * 0.2, vy * 0.72);
-            blend_over(&mut inner, cr, cg, cb, ba * 0.97);
+            let cg = lerp(1.0, 0.92 - tint * 0.3, vy * 0.55);
+            let cb = lerp(1.0, 0.90 - tint * 0.2, vy * 0.60);
+            blend_over(&mut inner, cr, cg, cb, ba * 0.99);
         }
     }
 
     // 5. Overlapping frosted-glass Play prism (right-center foreground)
-    let tri_v0 = (0.525, 0.340);
-    let tri_v1 = (0.525, 0.600);
-    let tri_v2 = (0.742, 0.470);
-    let tri_r = 0.044;
+    let tri_v0 = (0.534, 0.326);
+    let tri_v1 = (0.534, 0.606);
+    let tri_v2 = (0.764, 0.466);
+    let tri_r = 0.028;
 
-    // Soft warm depth shadow cast by Play prism onto the equalizer bars behind it
+    // Tight crisp depth shadow cast by Play prism onto the equalizer bars behind it
     let d_tri_sh = sd_rounded_triangle(
-        u - 0.016,
-        v - 0.030,
+        u - 0.012,
+        v - 0.020,
         tri_v0,
         tri_v1,
         tri_v2,
         tri_r,
     );
-    let tri_sh_a = (1.0 - smoothstep(-0.012, 0.056, d_tri_sh)) * 0.34;
+    let tri_sh_a = (1.0 - smoothstep(-0.005, 0.028, d_tri_sh)) * 0.30;
     if tri_sh_a > 0.001 {
         blend_over(&mut inner, 0.24, 0.03, 0.10, tri_sh_a);
     }
 
-    // Frosted translucent pearl-white -> warm blush Play prism with top-left glass glint
+    // Crisp translucent pearl-white -> warm blush Play prism with sharp edge glint
     let d_tri = sd_rounded_triangle(u, v, tri_v0, tri_v1, tri_v2, tri_r);
     let tri_a = 1.0 - smoothstep(-px_aa, px_aa, d_tri);
     if tri_a > 0.001 {
-        let g = clamp01((u - 0.48) * 1.8 + (v - 0.30) * 1.4);
+        let g = clamp01((u - 0.50) * 1.9 + (v - 0.30) * 1.5);
         let tr = 1.0;
-        let tg = lerp(0.99, 0.90, g);
-        let tb = lerp(0.99, 0.84, g);
-        // Edge specular highlight on the frosted glass triangle
-        let edge_hi = (1.0 - smoothstep(0.0, 0.026, (d_tri + 0.008).abs()))
-            * clamp01(1.1 - (v - 0.30) * 2.5);
-        let fr = lerp(tr, 1.0, edge_hi * 0.65);
-        let fg = lerp(tg, 1.0, edge_hi * 0.65);
-        let fb = lerp(tb, 1.0, edge_hi * 0.65);
-        blend_over(&mut inner, fr, fg, fb, tri_a * 0.92);
+        let tg = lerp(1.0, 0.92, g);
+        let tb = lerp(1.0, 0.87, g);
+        // Sharp top-left edge specular highlight on the glass triangle
+        let edge_hi = (1.0 - smoothstep(0.0, 0.009, (d_tri + 0.005).abs()))
+            * clamp01(1.15 - (v - 0.28) * 2.4);
+        let fr = lerp(tr, 1.0, edge_hi * 0.80);
+        let fg = lerp(tg, 1.0, edge_hi * 0.80);
+        let fb = lerp(tb, 1.0, edge_hi * 0.80);
+        blend_over(&mut inner, fr, fg, fb, tri_a * 0.94);
     }
 
     // Composite interior clipped cleanly inside the squircle
@@ -246,7 +246,7 @@ pub fn render_icon_bgra(size: usize, premultiplied: bool) -> Vec<u8> {
     let ss = 4usize; // 4x4 supersampling for crisp sub-pixel edges
     let inv_s = 1.0 / size as f32;
     let inv_ss = 1.0 / ss as f32;
-    let px_aa = (inv_s * 0.55).max(0.0025);
+    let px_aa = inv_s * 0.60;
     let mut out = vec![0u8; size * size * 4];
 
     for y in 0..size {

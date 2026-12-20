@@ -8,7 +8,7 @@
 
 [![Platform](https://img.shields.io/badge/Windows-11%20(64--bit)-0078D4?style=flat-square&logo=windows11&logoColor=white)](https://github.com/RogRogue/spotify-taskbar-widget/releases/latest)
 [![Release](https://img.shields.io/github/v/release/RogRogue/spotify-taskbar-widget?style=flat-square&color=FF5E7E)](https://github.com/RogRogue/spotify-taskbar-widget/releases/latest)
-[![Size](https://img.shields.io/badge/Single%20.exe-~758%20KB-FF9626?style=flat-square)](https://github.com/RogRogue/spotify-taskbar-widget/releases/latest)
+[![Size](https://img.shields.io/badge/Single%20.exe-~825%20KB-FF9626?style=flat-square)](https://github.com/RogRogue/spotify-taskbar-widget/releases/latest)
 [![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-24292F?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 
 **[Download Latest Release](https://github.com/RogRogue/spotify-taskbar-widget/releases/latest)** · [Features](#features) · [Quick Start](#quick-start) · [Controls](#controls) · [FAQ](#faq--troubleshooting)
@@ -28,7 +28,7 @@
 - **Translucent Media Flyout** — Click the widget to open a compact blur-behind player card featuring larger album art, a 5-line synced lyrics view, clickable seek bar, and full transport controls.
 - **Windows 11 Sunset Acrylic Settings** — A Fluent 2 settings window with real DWM Acrylic blur, warm pink-and-orange tinted glass, smooth 60 fps transitions, a live taskbar preview, automatic **Dark / Light** theme support, and **English / Turkish** UI.
 - **Smart Media Source Filtering** — Choose between **Allow List** and **Block List**, pick currently playing apps from a live dropdown, or add custom executables manually (e.g. `Spotify.exe`, `Chrome.exe`).
-- **Tiny Footprint** — Standalone **~758 KB** executable using roughly **12 MB private RAM** and **0% idle CPU**. No installer, no Electron, no WebView2, no .NET runtime.
+- **Tiny Footprint** — Standalone **~825 KB** executable using roughly **12 MB private RAM** and **0% idle CPU**. No installer, no Electron, no WebView2, no .NET runtime.
 
 ---
 

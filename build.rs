@@ -8,7 +8,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/icon_art.rs");
 
-    let sizes: [usize; 4] = [16, 32, 48, 64];
+    let sizes: [usize; 5] = [16, 32, 48, 64, 128];
     let icons: Vec<(u8, Vec<u8>)> = sizes
         .iter()
         .map(|&s| (s as u8, build_icon_dib(s)))
