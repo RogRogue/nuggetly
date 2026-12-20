@@ -32,12 +32,12 @@ use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyIcon, DestroyWindow, GetSystemMetrics, IsIconic, IsZoomed, LoadCursorW,
-    RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, HICON, HTBOTTOM,
-    HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
-    HTTOPRIGHT, ICON_BIG, ICON_SMALL, IDC_ARROW, SM_CXSCREEN, SM_CYSCREEN, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE,
-    SW_RESTORE, SW_SHOW, WM_SETICON, WNDCLASSW, WS_EX_APPWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
-    WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    PostMessageW, RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
+    HICON, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
+    HTTOPLEFT, HTTOPRIGHT, ICON_BIG, ICON_SMALL, IDC_ARROW, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE,
+    SM_CXSCREEN, SM_CYSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SW_RESTORE, SW_SHOW, WM_SETICON, WM_SYSCOMMAND, WNDCLASSW, WS_EX_APPWINDOW,
+    WS_OVERLAPPEDWINDOW,
 };
 
 pub const SETTINGS_INIT_W_DIP: f32 = 840.0;
@@ -52,7 +52,7 @@ const TITLEBAR_H: f32 = 48.0;
 const PANE_COLLAPSED_W: f32 = 52.0;
 const PANE_EXPANDED_W: f32 = 224.0;
 const PANE_AUTO_COLLAPSE_W: f32 = 680.0;
-const CONTENT_MAX_W: f32 = 760.0;
+const CONTENT_MAX_W: f32 = 800.0;
 const CARD_H: f32 = 62.0;
 const CARD_RADIUS: f32 = 8.0;
 
@@ -334,7 +334,7 @@ impl SettingsWindow {
                 WS_EX_APPWINDOW,
                 PCWSTR(class_name.as_ptr()),
                 PCWSTR(to_wide_null("Spotify Taskbar Widget").as_ptr()),
-                WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU,
+                WS_OVERLAPPEDWINDOW,
                 x,
                 y,
                 w_px,
@@ -523,8 +523,17 @@ impl SettingsWindow {
             self.pane_anim = Some((Instant::now(), false));
         }
 
+        let size_changed = self.surface.width != w || self.surface.height != h;
+        if size_changed {
+            self.open_dropdown = OpenDropdown::None;
+            self.closing_dropdown = None;
+            self.dropdown_anim = None;
+            self.hover_action = None;
+            self.pressed_action = None;
+        }
+
         self.clamp_scroll();
-        if self.surface.width != w || self.surface.height != h || (self.surface.dpi - dpi).abs() > 0.5 {
+        if size_changed || (self.surface.dpi - dpi).abs() > 0.5 {
             if let Ok(new_surface) = LayeredSurface::new(ctx, w, h, dpi) {
                 self.app_icon_title_bmp =
                     create_d2d_app_icon(&new_surface.rt, (19.0 * scale).round().max(16.0) as u32);
@@ -539,7 +548,7 @@ impl SettingsWindow {
         unsafe { IsZoomed(self.hwnd).as_bool() }
     }
 
-    pub fn show_or_restore(&mut self, animate: bool) {
+    pub fn prepare_show_or_restore(&mut self, animate: bool) -> HWND {
         let was_visible = self.visible;
         self.visible = true;
         self.window_active = true;
@@ -549,33 +558,44 @@ impl SettingsWindow {
         } else {
             self.open_anim = None;
         }
+        self.hwnd
+    }
+
+    pub fn show_or_restore(&mut self, animate: bool) {
+        let hwnd = self.prepare_show_or_restore(animate);
         unsafe {
-            if IsIconic(self.hwnd).as_bool() {
-                let _ = ShowWindow(self.hwnd, SW_RESTORE);
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
             } else {
-                let _ = ShowWindow(self.hwnd, SW_SHOW);
+                let _ = ShowWindow(hwnd, SW_SHOW);
             }
-            let _ = SetForegroundWindow(self.hwnd);
+            let _ = SetForegroundWindow(hwnd);
         }
     }
 
     pub fn minimize(&self) {
         unsafe {
-            let _ = ShowWindow(self.hwnd, SW_MINIMIZE);
+            let _ = PostMessageW(
+                self.hwnd,
+                WM_SYSCOMMAND,
+                WPARAM(SC_MINIMIZE as usize),
+                LPARAM(0),
+            );
         }
     }
 
     pub fn toggle_maximize(&self) {
         unsafe {
-            if IsZoomed(self.hwnd).as_bool() {
-                let _ = ShowWindow(self.hwnd, SW_RESTORE);
+            let cmd = if IsZoomed(self.hwnd).as_bool() {
+                SC_RESTORE
             } else {
-                let _ = ShowWindow(self.hwnd, SW_MAXIMIZE);
-            }
+                SC_MAXIMIZE
+            };
+            let _ = PostMessageW(self.hwnd, WM_SYSCOMMAND, WPARAM(cmd as usize), LPARAM(0));
         }
     }
 
-    pub fn hide(&mut self) {
+    pub fn prepare_hide(&mut self) -> HWND {
         self.visible = false;
         self.open_anim = None;
         self.open_dropdown = OpenDropdown::None;
@@ -585,9 +605,7 @@ impl SettingsWindow {
         self.pressed_action = None;
         self.hover_vals.clear();
         self.press_vals.clear();
-        unsafe {
-            let _ = ShowWindow(self.hwnd, SW_HIDE);
-        }
+        self.hwnd
     }
 
     pub fn show_toast(&mut self, msg: impl Into<String>) {
@@ -1191,9 +1209,11 @@ const MED_EXP_HEADER_H: f32 = 62.0;
 const MED_ROW_H: f32 = 38.0;
 
 fn content_bounds(w: f32, pane_w: f32) -> (f32, f32) {
-    let left = pane_w + 20.0;
-    let avail = (w - left - 26.0).max(240.0);
+    let pad_l = 20.0;
+    let pad_r = 26.0;
+    let avail = (w - pane_w - pad_l - pad_r).max(240.0);
     let cw = avail.min(CONTENT_MAX_W);
+    let left = pane_w + pad_l + ((avail - cw) * 0.5).max(0.0);
     (left, cw)
 }
 
@@ -3673,5 +3693,21 @@ mod tests {
         assert_eq!(nc_hit_test_geom(200.0, 20.0, 840.0, 580.0, false), HTCAPTION as isize);
         assert_eq!(nc_hit_test_geom(800.0, 16.0, 840.0, 580.0, false), HTCLIENT as isize);
         assert_eq!(nc_hit_test_geom(2.0, 200.0, 840.0, 580.0, true), HTCLIENT as isize);
+        assert_eq!(nc_hit_test_geom(2.0, 2.0, 1920.0, 1032.0, true), HTCAPTION as isize);
+        assert_eq!(nc_hit_test_geom(1850.0, 16.0, 1920.0, 1032.0, true), HTCLIENT as isize);
+        assert_eq!(nc_hit_test_geom(200.0, 20.0, 1920.0, 1032.0, true), HTCAPTION as isize);
+    }
+
+    #[test]
+    fn content_bounds_normal_and_maximized() {
+        let (left_norm, cw_norm) = content_bounds(840.0, PANE_EXPANDED_W);
+        assert!((left_norm - (PANE_EXPANDED_W + 20.0)).abs() < 1e-4);
+        assert!((cw_norm - (840.0 - PANE_EXPANDED_W - 46.0)).abs() < 1e-4);
+
+        let (left_max, cw_max) = content_bounds(1920.0, PANE_EXPANDED_W);
+        assert!((cw_max - CONTENT_MAX_W).abs() < 1e-4);
+        let avail = 1920.0 - PANE_EXPANDED_W - 46.0;
+        let expected_left = PANE_EXPANDED_W + 20.0 + (avail - CONTENT_MAX_W) * 0.5;
+        assert!((left_max - expected_left).abs() < 1e-4);
     }
 }

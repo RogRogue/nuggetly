@@ -35,8 +35,8 @@ use tray::{
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, GetMonitorInfoW, MonitorFromWindow, ScreenToClient, HDC, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
+    BeginPaint, EndPaint, GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, ScreenToClient,
+    HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Threading::CreateMutexW;
@@ -46,11 +46,16 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
 };
+use windows::Win32::UI::Shell::{
+    SHAppBarMessage, ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETSTATE, ABM_GETTASKBARPOS,
+    ABS_AUTOHIDE, APPBARDATA,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetCursorPos, GetMessageW, GetWindowRect, IsZoomed, KillTimer, LoadCursorW,
-    PostQuitMessage, SetCursor, SetTimer, SetWindowPos, TranslateMessage, HTCLIENT, IDC_ARROW,
-    IDC_HAND, IDC_IBEAM, MA_NOACTIVATE, MINMAXINFO, MSG, NCCALCSIZE_PARAMS, SWP_NOACTIVATE,
-    SWP_NOZORDER, WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_DPICHANGED,
+    DispatchMessageW, GetClientRect, GetCursorPos, GetMessageW, GetWindowRect, IsIconic, IsZoomed,
+    KillTimer, LoadCursorW, PostQuitMessage, SetCursor, SetForegroundWindow, SetTimer,
+    SetWindowPos, ShowWindow, TranslateMessage, HTCLIENT, IDC_ARROW, IDC_HAND, IDC_IBEAM,
+    MA_NOACTIVATE, MINMAXINFO, MSG, NCCALCSIZE_PARAMS, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
+    SW_RESTORE, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_DPICHANGED,
     WM_DPICHANGED_AFTERPARENT, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_GETOBJECT, WM_IME_NOTIFY,
     WM_IME_SETCONTEXT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT, WM_PAINT,
@@ -394,7 +399,7 @@ impl AppState {
         )
     }
 
-    fn toggle_settings_window(&mut self) {
+    fn prepare_open_settings_window(&mut self) -> HWND {
         if self.flyout.visible {
             self.flyout.hide();
             self.set_progress_timer(false);
@@ -405,12 +410,10 @@ impl AppState {
             self.widget.position,
             self.filter_enabled,
         );
-        self.settings_win.show_or_restore(true);
-        self.sync_caret_timer();
-        self.redraw_settings();
+        self.settings_win.prepare_show_or_restore(true)
     }
 
-    fn handle_settings_action(&mut self, action: SettingsAction) {
+    fn handle_settings_action(&mut self, action: SettingsAction) -> Option<HWND> {
         match action {
             SettingsAction::Minimize => {
                 self.settings_win.minimize();
@@ -419,8 +422,9 @@ impl AppState {
                 self.settings_win.toggle_maximize();
             }
             SettingsAction::Close => {
-                self.settings_win.hide();
+                let hwnd = self.settings_win.prepare_hide();
                 self.sync_caret_timer();
+                return Some(hwnd);
             }
             SettingsAction::TogglePane => {
                 self.settings_win.toggle_pane();
@@ -606,16 +610,19 @@ impl AppState {
                 self.redraw_settings();
             }
             SettingsAction::OpenSpotify => {
-                self.settings_win.hide();
+                let hwnd = self.settings_win.prepare_hide();
                 self.sync_caret_timer();
                 self.handle_menu_cmd(CMD_OPEN_SPOTIFY);
+                return Some(hwnd);
             }
             SettingsAction::Exit => {
-                self.settings_win.hide();
+                let hwnd = self.settings_win.prepare_hide();
                 self.sync_caret_timer();
                 self.handle_menu_cmd(CMD_EXIT);
+                return Some(hwnd);
             }
         }
+        None
     }
 
     fn drain_events(&mut self) {
@@ -1417,12 +1424,50 @@ unsafe extern "system" fn flyout_wndproc(
     handled.unwrap_or_else(|| default_wndproc(hwnd, msg, wparam, lparam))
 }
 
+unsafe fn maximized_work_area(hwnd: HWND, proposed: &RECT) -> Option<RECT> {
+    let mut mon = MonitorFromRect(proposed, MONITOR_DEFAULTTONEAREST);
+    if mon.is_invalid() {
+        mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    }
+    let mut mi = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if !GetMonitorInfoW(mon, &mut mi).as_bool() {
+        return None;
+    }
+    let mut work = mi.rcWork;
+    if work == mi.rcMonitor {
+        let mut abd = APPBARDATA {
+            cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+            ..Default::default()
+        };
+        let state = SHAppBarMessage(ABM_GETSTATE, &mut abd);
+        if (state & (ABS_AUTOHIDE as usize)) != 0
+            && SHAppBarMessage(ABM_GETTASKBARPOS, &mut abd) != 0
+        {
+            let tb_mon = MonitorFromRect(&abd.rc, MONITOR_DEFAULTTONEAREST);
+            if tb_mon == mon {
+                match abd.uEdge {
+                    ABE_TOP => work.top += 2,
+                    ABE_BOTTOM => work.bottom -= 2,
+                    ABE_LEFT => work.left += 2,
+                    ABE_RIGHT => work.right -= 2,
+                    _ => {}
+                }
+            }
+        }
+    }
+    Some(work)
+}
+
 unsafe extern "system" fn tray_wndproc(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    let mut show_settings: Option<HWND> = None;
     let handled = APP.with(|cell| {
         let Ok(mut borrow) = cell.try_borrow_mut() else {
             return None;
@@ -1433,7 +1478,7 @@ unsafe extern "system" fn tray_wndproc(
 
         if msg == WM_TRAY_ICON {
             if TrayIcon::is_left_click(lparam) || TrayIcon::is_context_click(lparam) {
-                app.toggle_settings_window();
+                show_settings = Some(app.prepare_open_settings_window());
                 return Some(LRESULT(0));
             }
             if TrayIcon::is_dblclick(lparam) {
@@ -1451,6 +1496,32 @@ unsafe extern "system" fn tray_wndproc(
         None
     });
 
+    if let Some(shwnd) = show_settings {
+        if IsIconic(shwnd).as_bool() {
+            let _ = ShowWindow(shwnd, SW_RESTORE);
+        } else {
+            let _ = ShowWindow(shwnd, SW_SHOW);
+        }
+        let _ = SetForegroundWindow(shwnd);
+        APP.with(|cell| {
+            if let Ok(mut borrow) = cell.try_borrow_mut() {
+                if let Some(app) = borrow.as_mut() {
+                    let mut cr = RECT::default();
+                    if GetClientRect(shwnd, &mut cr).is_ok() {
+                        let w = cr.right - cr.left;
+                        let h = cr.bottom - cr.top;
+                        if w > 0 && h > 0 {
+                            let dpi = GetDpiForWindow(shwnd) as f32;
+                            app.settings_win.resize(&app.ctx, w, h, dpi);
+                        }
+                    }
+                    app.sync_caret_timer();
+                    app.redraw_settings();
+                }
+            }
+        });
+    }
+
     handled.unwrap_or_else(|| default_wndproc(hwnd, msg, wparam, lparam))
 }
 
@@ -1460,21 +1531,61 @@ unsafe extern "system" fn settings_wndproc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if msg == WM_NCCALCSIZE && wparam.0 != 0 {
-        if IsZoomed(hwnd).as_bool() {
-            let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
-            let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-            let mut mi = MONITORINFO {
-                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            if GetMonitorInfoW(mon, &mut mi).as_bool() {
-                params.rgrc[0] = mi.rcWork;
+    match msg {
+        WM_NCCALCSIZE => {
+            if wparam.0 != 0 && IsZoomed(hwnd).as_bool() {
+                let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
+                if let Some(work) = maximized_work_area(hwnd, &params.rgrc[0]) {
+                    params.rgrc[0] = work;
+                }
             }
+            return LRESULT(0);
         }
-        return LRESULT(0);
+        WM_NCPAINT => return LRESULT(0),
+        WM_NCACTIVATE => return LRESULT(1),
+        WM_ERASEBKGND => return LRESULT(1),
+        WM_GETMINMAXINFO => {
+            let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
+            let dpi = GetDpiForWindow(hwnd);
+            let s = (if dpi > 0 { dpi as f32 } else { 96.0 } / 96.0).max(0.5);
+            mmi.ptMinTrackSize.x = (settings_window::SETTINGS_MIN_W_DIP * s).round() as i32;
+            mmi.ptMinTrackSize.y = (settings_window::SETTINGS_MIN_H_DIP * s).round() as i32;
+            return LRESULT(0);
+        }
+        WM_DPICHANGED => {
+            let new_dpi = (wparam.0 & 0xFFFF) as f32;
+            let suggested = &*(lparam.0 as *const RECT);
+            let w = suggested.right - suggested.left;
+            let h = suggested.bottom - suggested.top;
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                suggested.left,
+                suggested.top,
+                w,
+                h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            APP.with(|cell| {
+                if let Ok(mut borrow) = cell.try_borrow_mut() {
+                    if let Some(app) = borrow.as_mut() {
+                        let mut cr = RECT::default();
+                        let (cw, ch) = if GetClientRect(hwnd, &mut cr).is_ok() {
+                            (cr.right - cr.left, cr.bottom - cr.top)
+                        } else {
+                            (w, h)
+                        };
+                        app.settings_win.resize(&app.ctx, cw, ch, new_dpi);
+                        app.redraw_settings();
+                    }
+                }
+            });
+            return LRESULT(0);
+        }
+        _ => {}
     }
 
+    let mut hide_hwnd: Option<HWND> = None;
     let handled = APP.with(|cell| {
         let Ok(mut borrow) = cell.try_borrow_mut() else {
             return None;
@@ -1485,7 +1596,7 @@ unsafe extern "system" fn settings_wndproc(
 
         match msg {
             WM_CLOSE => {
-                app.settings_win.hide();
+                hide_hwnd = Some(app.settings_win.prepare_hide());
                 app.sync_caret_timer();
                 Some(LRESULT(0))
             }
@@ -1509,23 +1620,15 @@ unsafe extern "system" fn settings_wndproc(
                 app.redraw_settings();
                 Some(LRESULT(0))
             }
-            WM_NCPAINT => Some(LRESULT(0)),
-            WM_NCACTIVATE => Some(LRESULT(1)),
-            WM_ERASEBKGND => Some(LRESULT(1)),
-            WM_GETMINMAXINFO => {
-                let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
-                let s = app.settings_win.scale.max(0.5);
-                mmi.ptMinTrackSize.x = (settings_window::SETTINGS_MIN_W_DIP * s).round() as i32;
-                mmi.ptMinTrackSize.y = (settings_window::SETTINGS_MIN_H_DIP * s).round() as i32;
-                Some(LRESULT(0))
-            }
             WM_SIZE => {
                 let w = (lparam.0 & 0xFFFF) as i32;
                 let h = ((lparam.0 >> 16) & 0xFFFF) as i32;
                 if w > 0 && h > 0 {
                     let dpi = GetDpiForWindow(hwnd) as f32;
                     app.settings_win.resize(&app.ctx, w, h, dpi);
-                    app.render_settings(None);
+                    if app.render_settings(None) {
+                        app.set_anim_timer(true);
+                    }
                 }
                 Some(LRESULT(0))
             }
@@ -1549,24 +1652,6 @@ unsafe extern "system" fn settings_wndproc(
                 }
                 Some(LRESULT(0))
             }
-            WM_DPICHANGED => {
-                let new_dpi = (wparam.0 & 0xFFFF) as f32;
-                let suggested = &*(lparam.0 as *const RECT);
-                let w = suggested.right - suggested.left;
-                let h = suggested.bottom - suggested.top;
-                let _ = SetWindowPos(
-                    hwnd,
-                    None,
-                    suggested.left,
-                    suggested.top,
-                    w,
-                    h,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                );
-                app.settings_win.resize(&app.ctx, w, h, new_dpi);
-                app.render_settings(None);
-                Some(LRESULT(0))
-            }
             WM_CHAR => {
                 if let Some(ch) = char::from_u32(wparam.0 as u32) {
                     if app.settings_win.handle_char(ch) {
@@ -1578,7 +1663,7 @@ unsafe extern "system" fn settings_wndproc(
             }
             WM_KEYDOWN => {
                 if let Some(action) = app.settings_win.handle_key(wparam.0 as u16) {
-                    app.handle_settings_action(action);
+                    hide_hwnd = app.handle_settings_action(action);
                     return Some(LRESULT(0));
                 }
                 app.render_settings(None);
@@ -1668,15 +1753,21 @@ unsafe extern "system" fn settings_wndproc(
                     &app.blocked_apps,
                 ) {
                     if pressed.as_ref() == Some(&action) {
-                        app.handle_settings_action(action);
+                        hide_hwnd = app.handle_settings_action(action);
                     }
                 }
-                app.redraw_settings();
+                if hide_hwnd.is_none() {
+                    app.redraw_settings();
+                }
                 Some(LRESULT(0))
             }
             _ => None,
         }
     });
+
+    if let Some(hhwnd) = hide_hwnd {
+        let _ = ShowWindow(hhwnd, SW_HIDE);
+    }
 
     handled.unwrap_or_else(|| default_wndproc(hwnd, msg, wparam, lparam))
 }
