@@ -9,12 +9,402 @@ use windows::Win32::System::Registry::{
 const SETTINGS_KEY: &str = "Software\\SpotifyTaskbarWidget";
 const SHOW_LYRICS_VALUE: &str = "ShowLyrics";
 const POSITION_VALUE: &str = "Position";
+const LANGUAGE_VALUE: &str = "Language";
+const FILTER_ENABLED_VALUE: &str = "FilterEnabled";
+const FILTER_MODE_VALUE: &str = "FilterMode";
+const FILTER_APPS_VALUE: &str = "FilterApps";
+const BLOCKED_APPS_VALUE: &str = "BlockedApps";
 const PERSONALIZE_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
 const SYSTEM_LIGHT_THEME_VALUE: &str = "SystemUsesLightTheme";
+const ACCENT_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent";
+const ACCENT_PALETTE_VALUE: &str = "AccentPalette";
+const DWM_KEY: &str = "Software\\Microsoft\\Windows\\DWM";
+const DWM_ACCENT_VALUE: &str = "AccentColor";
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_VALUE: &str = "SpotifyTaskbarWidget";
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum AppLanguage {
+    Auto,
+    Tr,
+    En,
+}
+
+pub fn get_language() -> AppLanguage {
+    unsafe {
+        let mut hkey = HKEY::default();
+        let subkey = to_wide_null(SETTINGS_KEY);
+        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(subkey.as_ptr()), 0, KEY_READ, &mut hkey).is_err()
+        {
+            return AppLanguage::Auto;
+        }
+        let name = to_wide_null(LANGUAGE_VALUE);
+        let mut val: u32 = 0;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let mut kind = REG_VALUE_TYPE::default();
+        let ok = RegQueryValueExW(
+            hkey,
+            PCWSTR(name.as_ptr()),
+            None,
+            Some(&mut kind),
+            Some(&mut val as *mut u32 as *mut u8),
+            Some(&mut size),
+        )
+        .is_ok();
+        let _ = RegCloseKey(hkey);
+
+        if ok && kind == REG_DWORD {
+            match val {
+                1 => AppLanguage::Tr,
+                2 => AppLanguage::En,
+                _ => AppLanguage::Auto,
+            }
+        } else {
+            AppLanguage::Auto
+        }
+    }
+}
+
+pub fn set_language(lang: AppLanguage) {
+    unsafe {
+        let mut hkey = HKEY::default();
+        let subkey = to_wide_null(SETTINGS_KEY);
+        if RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            0,
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut hkey,
+            None,
+        )
+        .is_err()
+        {
+            return;
+        }
+        let name = to_wide_null(LANGUAGE_VALUE);
+        let val: u32 = match lang {
+            AppLanguage::Auto => 0,
+            AppLanguage::Tr => 1,
+            AppLanguage::En => 2,
+        };
+        let bytes = val.to_le_bytes();
+        let _ = RegSetValueExW(hkey, PCWSTR(name.as_ptr()), 0, REG_DWORD, Some(&bytes));
+        let _ = RegCloseKey(hkey);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum FilterMode {
+    Whitelist,
+    Blacklist,
+}
+
+pub fn aumid_to_token(aumid: &str) -> String {
+    let lower = aumid.trim().to_lowercase();
+    for (needle, token) in [
+        ("spotify", "spotify"),
+        ("msedge", "msedge"),
+        ("chrome", "chrome"),
+        ("firefox", "firefox"),
+        ("brave", "brave"),
+        ("applemusic", "applemusic"),
+        ("apple.music", "applemusic"),
+        ("vlc", "vlc"),
+        ("opera", "opera"),
+    ] {
+        if lower.contains(needle) {
+            return token.to_string();
+        }
+    }
+    let tail = lower.rsplit(['\\', '!']).next().unwrap_or(&lower);
+    tail.strip_suffix(".exe").unwrap_or(tail).to_string()
+}
+
+pub fn display_app_name(token: &str) -> String {
+    match token.trim().to_lowercase().as_str() {
+        "spotify" => "Spotify".to_string(),
+        "chrome" => "Google Chrome".to_string(),
+        "msedge" => "Microsoft Edge".to_string(),
+        "firefox" => "Firefox".to_string(),
+        "brave" => "Brave".to_string(),
+        "applemusic" => "Apple Music".to_string(),
+        "vlc" => "VLC".to_string(),
+        "opera" => "Opera".to_string(),
+        other if !other.is_empty() => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        }
+        _ => String::new(),
+    }
+}
+
+pub fn normalize_manual_app(raw: &str, discovered: &[String]) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let stripped = trimmed
+        .strip_suffix(".exe")
+        .or_else(|| trimmed.strip_suffix(".EXE"))
+        .unwrap_or(trimmed);
+    let tok = aumid_to_token(stripped);
+    if tok.is_empty() {
+        return String::new();
+    }
+    // Mirror FluentFlyout's NormalizeAppName: prefer matching an active session token
+    for d in discovered {
+        if d.eq_ignore_ascii_case(&tok)
+            || d.to_lowercase().contains(&tok)
+            || tok.contains(d.to_lowercase().as_str())
+        {
+            return d.clone();
+        }
+    }
+    tok
+}
+
+pub fn matches_filter(aumid: &str, enabled: bool, mode: FilterMode, apps: &[String]) -> bool {
+    if !enabled {
+        return true;
+    }
+    let a = aumid.to_lowercase();
+    let tok = aumid_to_token(aumid);
+    let matched = apps
+        .iter()
+        .any(|e| !e.is_empty() && (a.contains(e.as_str()) || tok == *e));
+    match mode {
+        FilterMode::Whitelist => matched,
+        FilterMode::Blacklist => !matched,
+    }
+}
+
+pub fn get_filter_enabled() -> bool {
+    unsafe {
+        let mut hkey = HKEY::default();
+        let subkey = to_wide_null(SETTINGS_KEY);
+        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(subkey.as_ptr()), 0, KEY_READ, &mut hkey).is_err()
+        {
+            return true;
+        }
+        let name = to_wide_null(FILTER_ENABLED_VALUE);
+        let mut val: u32 = 1;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let mut kind = REG_VALUE_TYPE::default();
+        let ok = RegQueryValueExW(
+            hkey,
+            PCWSTR(name.as_ptr()),
+            None,
+            Some(&mut kind),
+            Some(&mut val as *mut u32 as *mut u8),
+            Some(&mut size),
+        )
+        .is_ok();
+        let _ = RegCloseKey(hkey);
+
+        if ok && kind == REG_DWORD {
+            val != 0
+        } else {
+            true
+        }
+    }
+}
+
+pub fn set_filter_enabled(enabled: bool) {
+    unsafe {
+        let mut hkey = HKEY::default();
+        let subkey = to_wide_null(SETTINGS_KEY);
+        if RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            0,
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut hkey,
+            None,
+        )
+        .is_err()
+        {
+            return;
+        }
+        let name = to_wide_null(FILTER_ENABLED_VALUE);
+        let val: u32 = if enabled { 1 } else { 0 };
+        let bytes = val.to_le_bytes();
+        let _ = RegSetValueExW(hkey, PCWSTR(name.as_ptr()), 0, REG_DWORD, Some(&bytes));
+        let _ = RegCloseKey(hkey);
+    }
+}
+
+pub fn get_blocked_apps() -> Vec<String> {
+    read_app_list_value(BLOCKED_APPS_VALUE, Vec::new)
+}
+
+pub fn set_blocked_apps(apps: &[String]) {
+    write_app_list_value(BLOCKED_APPS_VALUE, apps);
+}
+
+fn read_app_list_value(value_name: &str, default_fn: fn() -> Vec<String>) -> Vec<String> {
+    unsafe {
+        let mut hkey = HKEY::default();
+        let subkey = to_wide_null(SETTINGS_KEY);
+        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(subkey.as_ptr()), 0, KEY_READ, &mut hkey).is_err()
+        {
+            return default_fn();
+        }
+        let name = to_wide_null(value_name);
+        let mut size: u32 = 0;
+        let mut kind = REG_VALUE_TYPE::default();
+        let probe = RegQueryValueExW(
+            hkey,
+            PCWSTR(name.as_ptr()),
+            None,
+            Some(&mut kind),
+            None,
+            Some(&mut size),
+        );
+        if probe.is_err() || kind != REG_SZ {
+            let _ = RegCloseKey(hkey);
+            return default_fn();
+        }
+        if size <= 2 {
+            let _ = RegCloseKey(hkey);
+            return Vec::new();
+        }
+        let mut buf = vec![0u8; size as usize];
+        let ok = RegQueryValueExW(
+            hkey,
+            PCWSTR(name.as_ptr()),
+            None,
+            Some(&mut kind),
+            Some(buf.as_mut_ptr()),
+            Some(&mut size),
+        )
+        .is_ok();
+        let _ = RegCloseKey(hkey);
+        if !ok {
+            return default_fn();
+        }
+        let u16s: Vec<u16> = buf
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .take_while(|&c| c != 0)
+            .collect();
+        let raw = String::from_utf16_lossy(&u16s);
+        raw.split(',')
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect()
+    }
+}
+
+fn write_app_list_value(value_name: &str, apps: &[String]) {
+    unsafe {
+        let mut hkey = HKEY::default();
+        let subkey = to_wide_null(SETTINGS_KEY);
+        if RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            0,
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut hkey,
+            None,
+        )
+        .is_err()
+        {
+            return;
+        }
+        let name = to_wide_null(value_name);
+        let joined = apps.join(",");
+        let wide = to_wide_null(&joined);
+        let bytes = std::slice::from_raw_parts(
+            wide.as_ptr() as *const u8,
+            wide.len() * std::mem::size_of::<u16>(),
+        );
+        let _ = RegSetValueExW(hkey, PCWSTR(name.as_ptr()), 0, REG_SZ, Some(bytes));
+        let _ = RegCloseKey(hkey);
+    }
+}
+
+pub fn get_filter_mode() -> FilterMode {
+    unsafe {
+        let mut hkey = HKEY::default();
+        let subkey = to_wide_null(SETTINGS_KEY);
+        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(subkey.as_ptr()), 0, KEY_READ, &mut hkey).is_err()
+        {
+            return FilterMode::Whitelist;
+        }
+        let name = to_wide_null(FILTER_MODE_VALUE);
+        let mut val: u32 = 0;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let mut kind = REG_VALUE_TYPE::default();
+        let ok = RegQueryValueExW(
+            hkey,
+            PCWSTR(name.as_ptr()),
+            None,
+            Some(&mut kind),
+            Some(&mut val as *mut u32 as *mut u8),
+            Some(&mut size),
+        )
+        .is_ok();
+        let _ = RegCloseKey(hkey);
+
+        if ok && kind == REG_DWORD && val == 1 {
+            FilterMode::Blacklist
+        } else {
+            FilterMode::Whitelist
+        }
+    }
+}
+
+pub fn set_filter_mode(mode: FilterMode) {
+    unsafe {
+        let mut hkey = HKEY::default();
+        let subkey = to_wide_null(SETTINGS_KEY);
+        if RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            0,
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut hkey,
+            None,
+        )
+        .is_err()
+        {
+            return;
+        }
+        let name = to_wide_null(FILTER_MODE_VALUE);
+        let val: u32 = match mode {
+            FilterMode::Whitelist => 0,
+            FilterMode::Blacklist => 1,
+        };
+        let bytes = val.to_le_bytes();
+        let _ = RegSetValueExW(hkey, PCWSTR(name.as_ptr()), 0, REG_DWORD, Some(&bytes));
+        let _ = RegCloseKey(hkey);
+    }
+}
+
+pub fn get_filter_apps() -> Vec<String> {
+    read_app_list_value(FILTER_APPS_VALUE, || vec!["spotify".to_string()])
+}
+
+pub fn set_filter_apps(apps: &[String]) {
+    write_app_list_value(FILTER_APPS_VALUE, apps);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum WidgetPosition {
     Left,
     Right,
@@ -79,6 +469,98 @@ pub fn set_widget_position(pos: WidgetPosition) {
         let _ = RegSetValueExW(hkey, PCWSTR(name.as_ptr()), 0, REG_DWORD, Some(&bytes));
         let _ = RegCloseKey(hkey);
     }
+}
+
+pub fn parse_accent_palette(bytes: &[u8], is_light: bool) -> Option<(f32, f32, f32)> {
+    // Windows 11 AccentPalette is 8 RGBA entries (32 bytes).
+    // Entry 1 (bytes 4..7) = SystemAccentColorLight2 (best for Dark Mode).
+    // Entry 4 (bytes 16..19) = SystemAccentColorDark1 (best for Light Mode).
+    let idx = if is_light { 4 } else { 1 };
+    let off = idx * 4;
+    if bytes.len() < off + 3 {
+        return None;
+    }
+    let r = bytes[off] as f32 / 255.0;
+    let g = bytes[off + 1] as f32 / 255.0;
+    let b = bytes[off + 2] as f32 / 255.0;
+    Some((r, g, b))
+}
+
+fn parse_dwm_accent_dword(val: u32, is_light: bool) -> (f32, f32, f32) {
+    // DWM AccentColor is ABGR
+    let mut r = (val & 0xFF) as f32 / 255.0;
+    let mut g = ((val >> 8) & 0xFF) as f32 / 255.0;
+    let mut b = ((val >> 16) & 0xFF) as f32 / 255.0;
+    if !is_light {
+        let max_c = r.max(g).max(b);
+        if max_c < 0.72 {
+            let lift = (0.85 - max_c).clamp(0.0, 0.35);
+            r = (r + lift).min(1.0);
+            g = (g + lift).min(1.0);
+            b = (b + lift).min(1.0);
+        }
+    }
+    (r, g, b)
+}
+
+pub fn get_windows_accent_color(is_light: bool) -> (f32, f32, f32) {
+    let fallback = if is_light {
+        (0.0, 0.373, 0.722) // #005FB8
+    } else {
+        (0.376, 0.804, 1.0) // #60CDFF
+    };
+    unsafe {
+        // 1. Primary: Explorer\Accent\AccentPalette (REG_BINARY, 32 bytes)
+        let mut hkey = HKEY::default();
+        let subkey = to_wide_null(ACCENT_KEY);
+        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(subkey.as_ptr()), 0, KEY_READ, &mut hkey).is_ok()
+        {
+            let name = to_wide_null(ACCENT_PALETTE_VALUE);
+            let mut buf = [0u8; 32];
+            let mut size = buf.len() as u32;
+            let mut kind = REG_VALUE_TYPE::default();
+            let ok = RegQueryValueExW(
+                hkey,
+                PCWSTR(name.as_ptr()),
+                None,
+                Some(&mut kind),
+                Some(buf.as_mut_ptr()),
+                Some(&mut size),
+            )
+            .is_ok();
+            let _ = RegCloseKey(hkey);
+            if ok && size >= 20 {
+                if let Some(rgb) = parse_accent_palette(&buf[..size as usize], is_light) {
+                    return rgb;
+                }
+            }
+        }
+
+        // 2. Fallback: DWM\AccentColor (REG_DWORD, ABGR)
+        let mut hkey = HKEY::default();
+        let subkey = to_wide_null(DWM_KEY);
+        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(subkey.as_ptr()), 0, KEY_READ, &mut hkey).is_ok()
+        {
+            let name = to_wide_null(DWM_ACCENT_VALUE);
+            let mut val: u32 = 0;
+            let mut size = std::mem::size_of::<u32>() as u32;
+            let mut kind = REG_VALUE_TYPE::default();
+            let ok = RegQueryValueExW(
+                hkey,
+                PCWSTR(name.as_ptr()),
+                None,
+                Some(&mut kind),
+                Some(&mut val as *mut u32 as *mut u8),
+                Some(&mut size),
+            )
+            .is_ok();
+            let _ = RegCloseKey(hkey);
+            if ok && kind == REG_DWORD && val != 0 {
+                return parse_dwm_accent_dword(val, is_light);
+            }
+        }
+    }
+    fallback
 }
 
 pub fn is_system_light_theme() -> bool {
@@ -235,4 +717,73 @@ pub fn toggle_startup() -> bool {
     let next = !is_startup_enabled();
     set_startup_enabled(next);
     is_startup_enabled()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aumid_normalization() {
+        assert_eq!(aumid_to_token("Spotify.exe"), "spotify");
+        assert_eq!(aumid_to_token("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"), "spotify");
+        assert_eq!(aumid_to_token("Chrome"), "chrome");
+        assert_eq!(aumid_to_token("MSEdge"), "msedge");
+        assert_eq!(aumid_to_token("C:\\Apps\\CustomPlayer.exe"), "customplayer");
+    }
+
+    #[test]
+    fn filter_matching() {
+        let only_spotify = vec!["spotify".to_string()];
+        assert!(matches_filter("Spotify.exe", true, FilterMode::Whitelist, &only_spotify));
+        assert!(!matches_filter("Chrome", true, FilterMode::Whitelist, &only_spotify));
+        assert!(!matches_filter("Spotify.exe", true, FilterMode::Whitelist, &[]));
+        // When filtering is disabled, every app is allowed regardless of mode/list.
+        assert!(matches_filter("Chrome", false, FilterMode::Whitelist, &only_spotify));
+        assert!(matches_filter("Chrome", false, FilterMode::Blacklist, &["chrome".to_string()]));
+
+        let block_chrome = vec!["chrome".to_string()];
+        assert!(matches_filter("Spotify.exe", true, FilterMode::Blacklist, &block_chrome));
+        assert!(!matches_filter("Chrome", true, FilterMode::Blacklist, &block_chrome));
+        assert!(matches_filter("Chrome", true, FilterMode::Blacklist, &[]));
+    }
+
+    #[test]
+    fn app_display_and_normalization() {
+        assert_eq!(display_app_name("spotify"), "Spotify");
+        assert_eq!(display_app_name("chrome"), "Google Chrome");
+        assert_eq!(display_app_name("msedge"), "Microsoft Edge");
+        assert_eq!(display_app_name("tidal"), "Tidal");
+
+        let active = vec!["spotify".to_string(), "chrome".to_string()];
+        assert_eq!(normalize_manual_app("Spotify.exe", &active), "spotify");
+        assert_eq!(normalize_manual_app("  CHROME.EXE ", &active), "chrome");
+        assert_eq!(normalize_manual_app("Discord.exe", &active), "discord");
+        assert_eq!(normalize_manual_app("   ", &active), "");
+    }
+
+    #[test]
+    fn accent_palette_parsing() {
+        let mut palette = [0u8; 32];
+        // Entry 1 (dark mode): (96, 205, 255)
+        palette[4] = 96;
+        palette[5] = 205;
+        palette[6] = 255;
+        // Entry 4 (light mode): (0, 95, 184)
+        palette[16] = 0;
+        palette[17] = 95;
+        palette[18] = 184;
+
+        let dark = parse_accent_palette(&palette, false).unwrap();
+        assert!((dark.0 - 96.0 / 255.0).abs() < 1e-4);
+        assert!((dark.1 - 205.0 / 255.0).abs() < 1e-4);
+        assert!((dark.2 - 1.0).abs() < 1e-4);
+
+        let light = parse_accent_palette(&palette, true).unwrap();
+        assert!(light.0.abs() < 1e-4);
+        assert!((light.1 - 95.0 / 255.0).abs() < 1e-4);
+        assert!((light.2 - 184.0 / 255.0).abs() < 1e-4);
+
+        assert!(parse_accent_palette(&[0u8; 10], true).is_none());
+    }
 }

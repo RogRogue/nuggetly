@@ -1,3 +1,4 @@
+use crate::settings::{self, FilterMode};
 use crate::state::{to_wide_null, AppEvent, TrackInfo};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -28,6 +29,11 @@ pub enum SmtcCommand {
     SeekMs(i64),
     FocusSpotify,
     Refresh,
+    UpdateFilter {
+        enabled: bool,
+        mode: FilterMode,
+        apps: Vec<String>,
+    },
 }
 
 #[derive(Clone)]
@@ -54,6 +60,10 @@ struct SessionTracker {
     last_dur_ms: i64,
     last_is_playing: bool,
     last_active: bool,
+    filter_enabled: bool,
+    filter_mode: FilterMode,
+    filter_apps: Vec<String>,
+    last_discovered: Vec<String>,
     event_tx: Sender<AppEvent>,
     notify_hwnd_bits: isize,
 }
@@ -83,23 +93,90 @@ impl SessionTracker {
         self.cached_thumb = None;
     }
 
-    fn find_spotify_session(&self) -> Option<GlobalSystemMediaTransportControlsSession> {
-        let sessions = self.manager.GetSessions().ok()?;
-        let count = sessions.Size().ok()?;
-        for i in 0..count {
-            if let Ok(s) = sessions.GetAt(i) {
-                if let Ok(aumid) = s.SourceAppUserModelId() {
-                    if aumid.to_string_lossy().to_lowercase().contains("spotify") {
-                        return Some(s);
+    fn session_is_playing(s: &GlobalSystemMediaTransportControlsSession) -> bool {
+        s.GetPlaybackInfo()
+            .and_then(|p| p.PlaybackStatus())
+            .map(|st| st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+            .unwrap_or(false)
+    }
+
+    fn is_desktop_spotify_aumid(aumid: &str) -> bool {
+        aumid.eq_ignore_ascii_case("Spotify.exe")
+            || aumid.to_lowercase().contains("spotifyab.spotifymusic")
+    }
+
+    fn discover_sessions(&mut self) {
+        let mut tokens: Vec<String> = Vec::new();
+        if let Ok(sessions) = self.manager.GetSessions() {
+            if let Ok(count) = sessions.Size() {
+                for i in 0..count {
+                    if let Ok(s) = sessions.GetAt(i) {
+                        if let Ok(aumid) = s.SourceAppUserModelId() {
+                            let tok = settings::aumid_to_token(&aumid.to_string_lossy());
+                            if !tok.is_empty() && !tokens.contains(&tok) {
+                                tokens.push(tok);
+                            }
+                        }
                     }
                 }
             }
         }
-        None
+        tokens.sort();
+        if tokens != self.last_discovered {
+            self.last_discovered = tokens.clone();
+            let _ = self.event_tx.send(AppEvent::SessionsDiscovered(tokens));
+            self.notify_ui(crate::state::WM_APP_TRACK_UPDATED);
+        }
+    }
+
+    fn find_best_session(&self) -> Option<GlobalSystemMediaTransportControlsSession> {
+        let sessions = self.manager.GetSessions().ok()?;
+        let count = sessions.Size().ok()?;
+        let mut allowed: Vec<(String, GlobalSystemMediaTransportControlsSession)> = Vec::new();
+        for i in 0..count {
+            if let Ok(s) = sessions.GetAt(i) {
+                if let Ok(aumid) = s.SourceAppUserModelId() {
+                    let aumid_s = aumid.to_string_lossy();
+                    if settings::matches_filter(
+                        &aumid_s,
+                        self.filter_enabled,
+                        self.filter_mode,
+                        &self.filter_apps,
+                    ) {
+                        allowed.push((aumid_s, s));
+                    }
+                }
+            }
+        }
+        if allowed.is_empty() {
+            return None;
+        }
+
+        let current_aumid = self
+            .manager
+            .GetCurrentSession()
+            .ok()
+            .and_then(|s| s.SourceAppUserModelId().ok())
+            .map(|s| s.to_string_lossy());
+
+        if let Some(ref cur_id) = current_aumid {
+            if let Some((_, s)) = allowed.iter().find(|(id, s)| id == cur_id && Self::session_is_playing(s)) {
+                return Some(s.clone());
+            }
+        }
+        if let Some((_, s)) = allowed.iter().find(|(_, s)| Self::session_is_playing(s)) {
+            return Some(s.clone());
+        }
+        if let Some(ref cur_id) = current_aumid {
+            if let Some((_, s)) = allowed.iter().find(|(id, _)| id == cur_id) {
+                return Some(s.clone());
+            }
+        }
+        Some(allowed.into_iter().next()?.1)
     }
 
     fn attach_best(&mut self, cmd_tx: &Sender<SmtcCommand>) -> bool {
-        let candidate = self.find_spotify_session();
+        let candidate = self.find_best_session();
         let same = match (&self.session, &candidate) {
             (Some(a), Some(b)) => {
                 let id_a = a.SourceAppUserModelId().map(|s| s.to_string_lossy()).unwrap_or_default();
@@ -159,6 +236,7 @@ impl SessionTracker {
     }
 
     fn refresh(&mut self, cmd_tx: &Sender<SmtcCommand>) {
+        self.discover_sessions();
         self.attach_best(cmd_tx);
 
         let Some(session) = self.session.clone() else {
@@ -171,9 +249,7 @@ impl SessionTracker {
             .SourceAppUserModelId()
             .map(|s| s.to_string_lossy())
             .unwrap_or_default();
-        let is_desktop_spotify = aumid.eq_ignore_ascii_case("Spotify.exe")
-            || aumid.to_lowercase().contains("spotifyab.spotifymusic");
-        if is_desktop_spotify && !is_spotify_process_running() {
+        if Self::is_desktop_spotify_aumid(&aumid) && !is_spotify_process_running() {
             self.emit_inactive();
             return;
         }
@@ -295,7 +371,13 @@ impl SessionTracker {
     }
 }
 
-pub fn start_smtc_service(notify_hwnd: HWND, event_tx: Sender<AppEvent>) -> SmtcHandle {
+pub fn start_smtc_service(
+    notify_hwnd: HWND,
+    event_tx: Sender<AppEvent>,
+    filter_enabled: bool,
+    filter_mode: FilterMode,
+    filter_apps: Vec<String>,
+) -> SmtcHandle {
     let (cmd_tx, cmd_rx): (Sender<SmtcCommand>, Receiver<SmtcCommand>) = mpsc::channel();
     let tx_for_callbacks = cmd_tx.clone();
     let hwnd_bits = notify_hwnd.0 as isize;
@@ -337,6 +419,10 @@ pub fn start_smtc_service(notify_hwnd: HWND, event_tx: Sender<AppEvent>) -> Smtc
                 last_dur_ms: 0,
                 last_is_playing: false,
                 last_active: false,
+                filter_enabled,
+                filter_mode,
+                filter_apps,
+                last_discovered: Vec::new(),
                 event_tx,
                 notify_hwnd_bits: hwnd_bits,
             };
@@ -386,9 +472,21 @@ pub fn start_smtc_service(notify_hwnd: HWND, event_tx: Sender<AppEvent>) -> Smtc
                     Ok(SmtcCommand::FocusSpotify) => {
                         focus_spotify_window();
                     }
+                    Ok(SmtcCommand::UpdateFilter { enabled, mode, apps }) => {
+                        tracker.filter_enabled = enabled;
+                        tracker.filter_mode = mode;
+                        tracker.filter_apps = apps;
+                        tracker.refresh(&tx_for_callbacks);
+                    }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
-                        // Light periodic liveness check for ghost SMTC sessions
-                        if tracker.last_active && !is_spotify_process_running() {
+                        // Light periodic liveness check for ghost desktop Spotify SMTC sessions
+                        let is_desktop_spotify = tracker
+                            .session
+                            .as_ref()
+                            .and_then(|s| s.SourceAppUserModelId().ok())
+                            .map(|id| SessionTracker::is_desktop_spotify_aumid(&id.to_string_lossy()))
+                            .unwrap_or(false);
+                        if tracker.last_active && is_desktop_spotify && !is_spotify_process_running() {
                             tracker.emit_inactive();
                         } else if !tracker.last_active {
                             tracker.refresh(&tx_for_callbacks);

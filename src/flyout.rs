@@ -402,7 +402,7 @@ impl Drop for FlyoutWindow {
     }
 }
 
-fn enable_blur_behind(hwnd: HWND) {
+pub(crate) fn enable_blur_behind(hwnd: HWND) {
     let mut accent = AccentPolicy {
         accent_state: ACCENT_ENABLE_BLURBEHIND,
         accent_flags: 0,
@@ -424,7 +424,7 @@ fn enable_blur_behind(hwnd: HWND) {
     }
 }
 
-fn get_taskbar_dpi() -> f32 {
+pub(crate) fn get_taskbar_dpi() -> f32 {
     unsafe {
         let tray = FindWindowW(PCWSTR(to_wide_null("Shell_TrayWnd").as_ptr()), PCWSTR::null())
             .unwrap_or_default();

@@ -12,7 +12,8 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_BRUSH_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NONE,
     D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
     D2D1_GAMMA_2_2, D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS,
-    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_RENDER_TARGET_PROPERTIES,
     D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
@@ -24,9 +25,9 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
-    AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
-    HBITMAP, HDC,
+    BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
+    SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
+    DIB_RGB_COLORS, HBITMAP, HDC, SRCCOPY,
 };
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmap, IWICImagingFactory,
@@ -100,6 +101,27 @@ pub struct RenderContext {
     pub fmt_fl_lyric_active: IDWriteTextFormat,
     pub fmt_fl_lyric_dim: IDWriteTextFormat,
     pub fmt_fl_lyric_far: IDWriteTextFormat,
+
+    // Fluent 2 Windows 11 Settings type ramp
+    pub fmt_set_titlebar: IDWriteTextFormat,
+    pub fmt_set_page_title: IDWriteTextFormat,
+    pub fmt_set_section: IDWriteTextFormat,
+    pub fmt_set_card_title: IDWriteTextFormat,
+    pub fmt_set_card_desc: IDWriteTextFormat,
+    pub fmt_set_body: IDWriteTextFormat,
+    pub fmt_set_body_strong: IDWriteTextFormat,
+    pub fmt_set_body_center: IDWriteTextFormat,
+    pub fmt_set_caption: IDWriteTextFormat,
+    pub fmt_set_caption_right: IDWriteTextFormat,
+    pub fmt_set_icon_caption: IDWriteTextFormat,
+    pub fmt_set_icon_chevron: IDWriteTextFormat,
+    pub fmt_set_icon_nav: IDWriteTextFormat,
+    pub fmt_set_icon_card: IDWriteTextFormat,
+    pub fmt_set_icon_check: IDWriteTextFormat,
+    pub fmt_set_preview_title: IDWriteTextFormat,
+    pub fmt_set_preview_sub: IDWriteTextFormat,
+    pub fmt_set_preview_icon: IDWriteTextFormat,
+    pub fmt_set_preview_tray: IDWriteTextFormat,
 }
 
 impl RenderContext {
@@ -132,12 +154,42 @@ impl RenderContext {
             let fmt_fl_lyric_dim = make_text_format(&dwrite_factory, ui_font, 11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?;
             let fmt_fl_lyric_far = make_text_format(&dwrite_factory, ui_font, 10.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?;
 
+            let display_font = "Segoe UI Variable Display";
+            let fmt_set_titlebar = make_text_format(&dwrite_factory, ui_font, 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+            let fmt_set_page_title = make_text_format(&dwrite_factory, display_font, 26.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+            let fmt_set_section = make_text_format(&dwrite_factory, ui_font, 13.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+            let fmt_set_card_title = make_text_format(&dwrite_factory, ui_font, 14.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+            let fmt_set_card_desc = make_text_format(&dwrite_factory, ui_font, 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+            let fmt_set_body = make_text_format(&dwrite_factory, ui_font, 13.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+            let fmt_set_body_strong = make_text_format(&dwrite_factory, ui_font, 13.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+            let fmt_set_body_center = make_text_format(&dwrite_factory, ui_font, 13.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            let fmt_set_caption = make_text_format(&dwrite_factory, ui_font, 11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+            let fmt_set_caption_right = make_text_format(&dwrite_factory, ui_font, 12.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING)?;
+            let fmt_set_icon_caption = make_text_format(&dwrite_factory, icon_font, 10.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            let fmt_set_icon_chevron = make_text_format(&dwrite_factory, icon_font, 10.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            let fmt_set_icon_nav = make_text_format(&dwrite_factory, icon_font, 15.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            let fmt_set_icon_card = make_text_format(&dwrite_factory, icon_font, 18.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            let fmt_set_icon_check = make_text_format(&dwrite_factory, icon_font, 10.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            let fmt_set_preview_title = make_text_format(&dwrite_factory, ui_font, 10.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+            let fmt_set_preview_sub = make_text_format(&dwrite_factory, ui_font, 9.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+            let fmt_set_preview_icon = make_text_format(&dwrite_factory, icon_font, 8.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            let fmt_set_preview_tray = make_text_format(&dwrite_factory, ui_font, 9.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING)?;
+
             // Enable character ellipsis trimming on single-line flyout artist/album/lyric text
             set_ellipsis(&dwrite_factory, &fmt_fl_artist);
             set_ellipsis(&dwrite_factory, &fmt_fl_album);
             set_ellipsis(&dwrite_factory, &fmt_fl_lyric_active);
             set_ellipsis(&dwrite_factory, &fmt_fl_lyric_dim);
             set_ellipsis(&dwrite_factory, &fmt_fl_lyric_far);
+            set_ellipsis(&dwrite_factory, &fmt_set_titlebar);
+            set_ellipsis(&dwrite_factory, &fmt_set_page_title);
+            set_ellipsis(&dwrite_factory, &fmt_set_card_title);
+            set_ellipsis(&dwrite_factory, &fmt_set_card_desc);
+            set_ellipsis(&dwrite_factory, &fmt_set_body);
+            set_ellipsis(&dwrite_factory, &fmt_set_body_strong);
+            set_ellipsis(&dwrite_factory, &fmt_set_caption);
+            set_ellipsis(&dwrite_factory, &fmt_set_preview_title);
+            set_ellipsis(&dwrite_factory, &fmt_set_preview_sub);
 
             Ok(Self {
                 d2d_factory,
@@ -159,6 +211,25 @@ impl RenderContext {
                 fmt_fl_lyric_active,
                 fmt_fl_lyric_dim,
                 fmt_fl_lyric_far,
+                fmt_set_titlebar,
+                fmt_set_page_title,
+                fmt_set_section,
+                fmt_set_card_title,
+                fmt_set_card_desc,
+                fmt_set_body,
+                fmt_set_body_strong,
+                fmt_set_body_center,
+                fmt_set_caption,
+                fmt_set_caption_right,
+                fmt_set_icon_caption,
+                fmt_set_icon_chevron,
+                fmt_set_icon_nav,
+                fmt_set_icon_card,
+                fmt_set_icon_check,
+                fmt_set_preview_title,
+                fmt_set_preview_sub,
+                fmt_set_preview_icon,
+                fmt_set_preview_tray,
             })
         }
     }
@@ -410,6 +481,18 @@ impl LayeredSurface {
                 ULW_ALPHA,
             );
             ReleaseDC(HWND::default(), hdc_screen);
+        }
+    }
+
+    pub fn blit_to_hdc(&self, hdc: HDC) {
+        unsafe {
+            let stride = (self.width * 4) as u32;
+            let buf_size = (self.width * self.height * 4) as usize;
+            let dst = std::slice::from_raw_parts_mut(self.dib_bits, buf_size);
+            if self.wic_bitmap.CopyPixels(std::ptr::null(), stride, dst).is_err() {
+                return;
+            }
+            let _ = BitBlt(hdc, 0, 0, self.width, self.height, self.hdc_mem, 0, 0, SRCCOPY);
         }
     }
 }
@@ -1421,7 +1504,7 @@ fn draw_marquee_line(
     }
 }
 
-fn draw_simple_text(
+pub(crate) fn draw_simple_text(
     rt: &ID2D1RenderTarget,
     text: &str,
     fmt: &IDWriteTextFormat,
@@ -1439,8 +1522,66 @@ fn draw_simple_text(
     }
 }
 
-fn solid_brush(rt: &ID2D1RenderTarget, c: Rgba) -> windows::core::Result<ID2D1SolidColorBrush> {
+pub(crate) fn radial_glow_brush(
+    rt: &ID2D1RenderTarget,
+    cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+    inner: Rgba,
+    outer: Rgba,
+) -> windows::core::Result<windows::Win32::Graphics::Direct2D::ID2D1RadialGradientBrush> {
+    let stops = [
+        D2D1_GRADIENT_STOP {
+            position: 0.0,
+            color: inner.to_d2d(),
+        },
+        D2D1_GRADIENT_STOP {
+            position: 1.0,
+            color: outer.to_d2d(),
+        },
+    ];
+    unsafe {
+        let coll = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+        let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+            center: D2D_POINT_2F { x: cx, y: cy },
+            gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
+            radiusX: rx,
+            radiusY: ry,
+        };
+        rt.CreateRadialGradientBrush(&props, None, &coll)
+    }
+}
+
+pub(crate) fn solid_brush(rt: &ID2D1RenderTarget, c: Rgba) -> windows::core::Result<ID2D1SolidColorBrush> {
     unsafe { rt.CreateSolidColorBrush(&c.to_d2d(), None) }
+}
+
+pub(crate) fn vertical_gradient_brush(
+    rt: &ID2D1RenderTarget,
+    top: f32,
+    bottom: f32,
+    c_top: Rgba,
+    c_bottom: Rgba,
+) -> windows::core::Result<ID2D1LinearGradientBrush> {
+    let stops = [
+        D2D1_GRADIENT_STOP {
+            position: 0.0,
+            color: c_top.to_d2d(),
+        },
+        D2D1_GRADIENT_STOP {
+            position: 1.0,
+            color: c_bottom.to_d2d(),
+        },
+    ];
+    unsafe {
+        let coll = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+        let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: D2D_POINT_2F { x: 0.0, y: top },
+            endPoint: D2D_POINT_2F { x: 0.0, y: bottom },
+        };
+        rt.CreateLinearGradientBrush(&props, None, &coll)
+    }
 }
 
 fn make_text_format(

@@ -83,6 +83,7 @@ pub enum AppEvent {
         track_key: String,
         lyrics: Option<Arc<SyncedLyrics>>,
     },
+    SessionsDiscovered(Vec<String>),
 }
 
 pub fn format_time_ms(ms: i64) -> String {
