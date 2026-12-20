@@ -42,7 +42,6 @@ struct WindowCompositionAttributeData {
 type SetWcaFn = unsafe extern "system" fn(HWND, *mut WindowCompositionAttributeData) -> i32;
 
 const ACCENT_ENABLE_BLURBEHIND: u32 = 3;
-const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
 const WCA_ACCENT_POLICY: u32 = 19;
 
 pub struct FlyoutWindow {
@@ -404,18 +403,10 @@ impl Drop for FlyoutWindow {
 }
 
 pub(crate) fn enable_blur_behind(hwnd: HWND) {
-    apply_accent_policy(hwnd, ACCENT_ENABLE_BLURBEHIND, 0);
-}
-
-pub(crate) fn enable_acrylic_blur_behind(hwnd: HWND, abgr_tint: u32) {
-    apply_accent_policy(hwnd, ACCENT_ENABLE_ACRYLICBLURBEHIND, abgr_tint);
-}
-
-fn apply_accent_policy(hwnd: HWND, accent_state: u32, gradient_color: u32) {
     let mut accent = AccentPolicy {
-        accent_state,
+        accent_state: ACCENT_ENABLE_BLURBEHIND,
         accent_flags: 0,
-        gradient_color,
+        gradient_color: 0,
         animation_id: 0,
     };
     let mut data = WindowCompositionAttributeData {

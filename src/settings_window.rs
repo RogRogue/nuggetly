@@ -1,4 +1,4 @@
-use crate::flyout::{enable_acrylic_blur_behind, get_taskbar_dpi};
+use crate::flyout::{enable_blur_behind, get_taskbar_dpi};
 use crate::i18n;
 use crate::icon::{create_app_hicon, create_d2d_app_icon};
 use crate::renderer::{
@@ -21,8 +21,8 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_LAYER_PARAMETERS, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::Dwm::{
-    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWINDOWATTRIBUTE,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{GetDC, ReleaseDC, HDC};
 use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
@@ -44,6 +44,9 @@ pub const SETTINGS_INIT_W_DIP: f32 = 840.0;
 pub const SETTINGS_INIT_H_DIP: f32 = 620.0;
 pub const SETTINGS_MIN_W_DIP: f32 = 600.0;
 pub const SETTINGS_MIN_H_DIP: f32 = 440.0;
+
+const DWMWA_SYSTEMBACKDROP_TYPE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(38);
+const DWMSBT_TRANSIENTWINDOW: i32 = 3; // Official Windows 11 Acrylic
 
 const TITLEBAR_H: f32 = 48.0;
 const PANE_COLLAPSED_W: f32 = 52.0;
@@ -364,8 +367,18 @@ impl SettingsWindow {
             };
             let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
 
-            // Edge-padded translucent Ruby Velvet Acrylic blur (zero unblurred corners, custom tint)
-            enable_acrylic_blur_behind(hwnd, 0x2A_0F0420);
+            // Official Windows 11 Native Acrylic (activated properly via DefWindowProc WM_NCACTIVATE)
+            let acrylic: i32 = DWMSBT_TRANSIENTWINDOW;
+            if DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                &acrylic as *const i32 as *const _,
+                std::mem::size_of::<i32>() as u32,
+            )
+            .is_err()
+            {
+                enable_blur_behind(hwnd);
+            }
 
             let _ = SetWindowPos(
                 hwnd,
@@ -458,12 +471,6 @@ impl SettingsWindow {
             || self.press_vals.values().any(|&v| v > 0.004 && v < 0.996)
     }
 
-    pub fn apply_backdrop(&self, is_light: bool) {
-        // AABBGGRR (non-zero alpha required for ACCENT_ENABLE_ACRYLICBLURBEHIND activation)
-        let tint: u32 = if is_light { 0x48_F5ECF2 } else { 0x2A_0F0420 };
-        enable_acrylic_blur_behind(self.hwnd, tint);
-    }
-
     pub fn set_light_theme(&self, is_light: bool) {
         let dark: i32 = if is_light { 0 } else { 1 };
         unsafe {
@@ -474,7 +481,6 @@ impl SettingsWindow {
                 std::mem::size_of::<i32>() as u32,
             );
         }
-        self.apply_backdrop(is_light);
     }
 
     pub fn set_active(&mut self, active: bool) {
@@ -1440,19 +1446,19 @@ fn draw_settings(
         // Clear to transparent so Windows 11 DWM Mica shows behind the veil.
         rt.Clear(Some(&Rgba(0.0, 0.0, 0.0, 0.0).to_d2d()));
 
-        // Sheer translucent Ruby Velvet tint over edge-padded Acrylic blur-behind
+        // Sheer vibrant Ruby Velvet tint over active Native Windows 11 Acrylic
         let full_r = D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h };
         let (base_top, base_bot, ruby_glow) = if theme.is_light {
             (
-                Rgba(0.995, 0.955, 0.965, 0.38),
-                Rgba(0.990, 0.910, 0.932, 0.30),
-                Rgba(0.882, 0.176, 0.294, 0.08),
+                Rgba(0.995, 0.955, 0.965, 0.28),
+                Rgba(0.990, 0.905, 0.930, 0.20),
+                Rgba(0.882, 0.176, 0.294, 0.09),
             )
         } else {
             (
-                Rgba(0.110, 0.018, 0.048, 0.34),
-                Rgba(0.285, 0.035, 0.100, 0.24),
-                Rgba(0.882, 0.176, 0.294, 0.14),
+                Rgba(0.150, 0.015, 0.050, 0.24),
+                Rgba(0.450, 0.035, 0.125, 0.18),
+                Rgba(0.882, 0.176, 0.294, 0.15),
             )
         };
         if let Ok(bg) = vertical_gradient_brush(rt, 0.0, h, base_top, base_bot) {
