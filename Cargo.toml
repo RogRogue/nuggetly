@@ -1,6 +1,6 @@
 [package]
-name = "nugget"
-version = "1.2.0"
+name = "nuggetly"
+version = "1.3.0"
 edition = "2021"
 
 [dependencies]

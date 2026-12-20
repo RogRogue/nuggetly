@@ -7,6 +7,7 @@ include!("src/icon_art.rs");
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/icon_art.rs");
+    println!("cargo:rerun-if-changed=assets/icon_128.bgra");
 
     let sizes: [usize; 5] = [16, 32, 48, 64, 128];
     let icons: Vec<(u8, Vec<u8>)> = sizes

@@ -75,7 +75,7 @@ impl FlyoutWindow {
     ) -> windows::core::Result<Self> {
         unsafe {
             let hinst = GetModuleHandleW(None)?;
-            let class_name = to_wide_null("NuggetFlyout");
+            let class_name = to_wide_null("NuggetlyFlyout");
             let wc = WNDCLASSW {
                 lpfnWndProc: Some(wndproc),
                 hInstance: hinst.into(),
@@ -88,7 +88,7 @@ impl FlyoutWindow {
             let hwnd = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
                 PCWSTR(class_name.as_ptr()),
-                PCWSTR(to_wide_null("Nugget Flyout").as_ptr()),
+                PCWSTR(to_wide_null("Nuggetly Flyout").as_ptr()),
                 WS_POPUP,
                 0,
                 0,

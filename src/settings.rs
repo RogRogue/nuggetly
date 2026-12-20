@@ -6,7 +6,7 @@ use windows::Win32::System::Registry::{
     REG_VALUE_TYPE,
 };
 
-const SETTINGS_KEY: &str = "Software\\Nugget";
+const SETTINGS_KEY: &str = "Software\\Nuggetly";
 const SHOW_LYRICS_VALUE: &str = "ShowLyrics";
 const POSITION_VALUE: &str = "Position";
 const LANGUAGE_VALUE: &str = "Language";
@@ -21,7 +21,7 @@ const ACCENT_PALETTE_VALUE: &str = "AccentPalette";
 const DWM_KEY: &str = "Software\\Microsoft\\Windows\\DWM";
 const DWM_ACCENT_VALUE: &str = "AccentColor";
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-const RUN_VALUE: &str = "Nugget";
+const RUN_VALUE: &str = "Nuggetly";
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum AppLanguage {

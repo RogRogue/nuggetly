@@ -21,8 +21,8 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_LAYER_PARAMETERS, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::Dwm::{
-    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWINDOWATTRIBUTE,
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{GetDC, ReleaseDC, HDC};
 use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
@@ -44,9 +44,6 @@ pub const SETTINGS_INIT_W_DIP: f32 = 840.0;
 pub const SETTINGS_INIT_H_DIP: f32 = 620.0;
 pub const SETTINGS_MIN_W_DIP: f32 = 600.0;
 pub const SETTINGS_MIN_H_DIP: f32 = 440.0;
-
-const DWMWA_SYSTEMBACKDROP_TYPE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(38);
-const DWMSBT_TRANSIENTWINDOW: i32 = 3; // Windows 11 Acrylic Blur
 
 const TITLEBAR_H: f32 = 48.0;
 const PANE_COLLAPSED_W: f32 = 52.0;
@@ -186,62 +183,62 @@ struct Theme {
 impl Theme {
     fn new(is_light: bool, _system_accent: (f32, f32, f32)) -> Self {
         if is_light {
-            let accent = (0.839, 0.200, 0.424); // Berry-Coral #D6336C
+            let accent = (0.784, 0.118, 0.243); // Ruby Crimson #C81E3E
             Self {
                 is_light,
                 accent,
-                accent_hover: (0.878, 0.271, 0.482),
-                accent_press: (0.722, 0.145, 0.345),
+                accent_hover: (0.882, 0.176, 0.294), // Luminous Ruby #E12D4B
+                accent_press: (0.620, 0.078, 0.184), // Deep Ruby #9E142F
                 on_accent: Rgba(1.0, 1.0, 1.0, 1.0),
                 ink_primary: 0.14,
-                text_primary: Rgba(0.16, 0.06, 0.10, 0.92),
-                text_secondary: Rgba(0.24, 0.10, 0.15, 0.66),
-                text_tertiary: Rgba(0.28, 0.12, 0.16, 0.48),
-                window_veil: Rgba(1.0, 0.93, 0.92, 0.34),
-                card_bg: Rgba(1.0, 0.96, 0.97, 0.70),
-                card_bg_hover: Rgba(1.0, 0.97, 0.98, 0.86),
-                card_bg_press: Rgba(1.0, 0.93, 0.95, 0.60),
-                card_border_top: Rgba(0.88, 0.28, 0.46, 0.14),
-                card_border_bottom: Rgba(0.92, 0.44, 0.22, 0.20),
-                divider: Rgba(0.45, 0.12, 0.22, 0.085),
-                control_bg: Rgba(1.0, 0.96, 0.97, 0.74),
-                control_bg_hover: Rgba(1.0, 0.98, 0.99, 0.90),
-                control_bg_press: Rgba(1.0, 0.92, 0.94, 0.58),
-                control_border_top: Rgba(0.88, 0.28, 0.46, 0.14),
-                control_border_bottom: Rgba(0.92, 0.44, 0.22, 0.24),
-                popup_bg: Rgba(0.996, 0.968, 0.974, 0.96),
-                popup_border: Rgba(0.82, 0.26, 0.44, 0.18),
-                nav_hover: Rgba(0.88, 0.26, 0.46, 0.065),
-                nav_active: Rgba(0.88, 0.26, 0.46, 0.115),
+                text_primary: Rgba(0.16, 0.05, 0.09, 0.94),
+                text_secondary: Rgba(0.24, 0.09, 0.14, 0.70),
+                text_tertiary: Rgba(0.28, 0.11, 0.16, 0.50),
+                window_veil: Rgba(0.99, 0.94, 0.95, 0.56),
+                card_bg: Rgba(1.0, 0.97, 0.98, 0.66),
+                card_bg_hover: Rgba(1.0, 0.98, 0.99, 0.82),
+                card_bg_press: Rgba(0.99, 0.93, 0.95, 0.56),
+                card_border_top: Rgba(0.82, 0.18, 0.32, 0.15),
+                card_border_bottom: Rgba(0.75, 0.12, 0.26, 0.22),
+                divider: Rgba(0.45, 0.10, 0.19, 0.09),
+                control_bg: Rgba(1.0, 0.97, 0.98, 0.72),
+                control_bg_hover: Rgba(1.0, 0.98, 0.99, 0.88),
+                control_bg_press: Rgba(0.99, 0.92, 0.94, 0.58),
+                control_border_top: Rgba(0.82, 0.18, 0.32, 0.15),
+                control_border_bottom: Rgba(0.75, 0.12, 0.26, 0.24),
+                popup_bg: Rgba(0.996, 0.968, 0.975, 0.96),
+                popup_border: Rgba(0.82, 0.18, 0.32, 0.20),
+                nav_hover: Rgba(0.82, 0.18, 0.32, 0.07),
+                nav_active: Rgba(0.82, 0.18, 0.32, 0.13),
             }
         } else {
-            let accent = (1.0, 0.420, 0.541); // Luminous Coral-Rose #FF6B8A
+            let accent = (0.941, 0.243, 0.369); // Luminous Ruby #F03E5E
             Self {
                 is_light,
                 accent,
-                accent_hover: (1.0, 0.510, 0.612),
-                accent_press: (0.878, 0.322, 0.447),
-                on_accent: Rgba(0.12, 0.02, 0.06, 1.0),
+                accent_hover: (1.000, 0.361, 0.475), // Bright Ruby #FF5C79
+                accent_press: (0.788, 0.141, 0.263), // Deep Ruby #C92443
+                on_accent: Rgba(1.0, 1.0, 1.0, 1.0),
                 ink_primary: 1.0,
-                text_primary: Rgba(1.0, 0.96, 0.97, 0.95),
-                text_secondary: Rgba(1.0, 0.88, 0.90, 0.74),
-                text_tertiary: Rgba(1.0, 0.82, 0.86, 0.52),
-                window_veil: Rgba(0.18, 0.035, 0.095, 0.26),
-                card_bg: Rgba(1.0, 0.82, 0.88, 0.068),
-                card_bg_hover: Rgba(1.0, 0.84, 0.89, 0.105),
-                card_bg_press: Rgba(1.0, 0.80, 0.86, 0.045),
-                card_border_top: Rgba(1.0, 0.78, 0.85, 0.14),
-                card_border_bottom: Rgba(0.18, 0.03, 0.08, 0.24),
-                divider: Rgba(1.0, 0.76, 0.82, 0.095),
-                control_bg: Rgba(1.0, 0.84, 0.88, 0.075),
-                control_bg_hover: Rgba(1.0, 0.86, 0.90, 0.12),
-                control_bg_press: Rgba(1.0, 0.80, 0.85, 0.05),
-                control_border_top: Rgba(1.0, 0.78, 0.85, 0.16),
-                control_border_bottom: Rgba(1.0, 0.62, 0.42, 0.08),
-                popup_bg: Rgba(0.155, 0.078, 0.112, 0.94),
-                popup_border: Rgba(1.0, 0.74, 0.82, 0.16),
-                nav_hover: Rgba(1.0, 0.76, 0.84, 0.075),
-                nav_active: Rgba(1.0, 0.68, 0.78, 0.115),
+                text_primary: Rgba(1.0, 0.96, 0.97, 0.96),
+                text_secondary: Rgba(1.0, 0.87, 0.90, 0.76),
+                text_tertiary: Rgba(1.0, 0.80, 0.85, 0.54),
+                window_veil: Rgba(0.14, 0.025, 0.06, 0.42),
+                card_bg: Rgba(1.0, 0.88, 0.91, 0.072),
+                card_bg_hover: Rgba(1.0, 0.88, 0.91, 0.115),
+                card_bg_press: Rgba(1.0, 0.85, 0.89, 0.045),
+                card_border_top: Rgba(1.0, 0.72, 0.80, 0.16),
+                card_border_bottom: Rgba(0.16, 0.02, 0.06, 0.26),
+                divider: Rgba(1.0, 0.72, 0.80, 0.10),
+                control_bg: Rgba(1.0, 0.88, 0.91, 0.08),
+                control_bg_hover: Rgba(1.0, 0.90, 0.92, 0.13),
+                control_bg_press: Rgba(1.0, 0.84, 0.88, 0.05),
+                control_border_top: Rgba(1.0, 0.72, 0.80, 0.18),
+                control_border_bottom: Rgba(0.88, 0.18, 0.30, 0.12),
+                popup_bg: Rgba(0.125, 0.032, 0.060, 0.94),
+                popup_border: Rgba(1.0, 0.48, 0.58, 0.22),
+                nav_hover: Rgba(1.0, 0.52, 0.62, 0.085),
+                nav_active: Rgba(0.94, 0.24, 0.37, 0.18),
             }
         }
     }
@@ -310,7 +307,7 @@ impl SettingsWindow {
             let hicon_big = create_app_hicon(48);
             let hicon_small = create_app_hicon(16);
             let hinst = GetModuleHandleW(None)?;
-            let class_name = to_wide_null("NuggetSettings");
+            let class_name = to_wide_null("NuggetlySettings");
             let wc = WNDCLASSW {
                 lpfnWndProc: Some(wndproc),
                 hInstance: hinst.into(),
@@ -333,7 +330,7 @@ impl SettingsWindow {
             let hwnd = CreateWindowExW(
                 WS_EX_APPWINDOW,
                 PCWSTR(class_name.as_ptr()),
-                PCWSTR(to_wide_null("Nugget").as_ptr()),
+                PCWSTR(to_wide_null("Nuggetly").as_ptr()),
                 WS_OVERLAPPEDWINDOW,
                 x,
                 y,
@@ -367,18 +364,8 @@ impl SettingsWindow {
             };
             let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
 
-            // Windows 11 Acrylic Blur (DWMSBT_TRANSIENTWINDOW) with legacy blur-behind fallback
-            let acrylic: i32 = DWMSBT_TRANSIENTWINDOW;
-            if DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_SYSTEMBACKDROP_TYPE,
-                &acrylic as *const i32 as *const _,
-                std::mem::size_of::<i32>() as u32,
-            )
-            .is_err()
-            {
-                enable_blur_behind(hwnd);
-            }
+            // True translucent frosted glass blur (ACCENT_ENABLE_BLURBEHIND)
+            enable_blur_behind(hwnd);
 
             let _ = SetWindowPos(
                 hwnd,
@@ -1446,21 +1433,19 @@ fn draw_settings(
         // Clear to transparent so Windows 11 DWM Mica shows behind the veil.
         rt.Clear(Some(&Rgba(0.0, 0.0, 0.0, 0.0).to_d2d()));
 
-        // Translucent Pink & Orange Sunset Glass over real Windows 11 Acrylic blur
+        // Sheer translucent Ruby Velvet glass tint over live frosted blur-behind
         let full_r = D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h };
-        let (base_top, base_bot, pink_glow, orange_glow) = if theme.is_light {
+        let (base_top, base_bot, ruby_glow) = if theme.is_light {
             (
-                Rgba(1.00, 0.91, 0.94, 0.34),
-                Rgba(1.00, 0.94, 0.88, 0.34),
-                Rgba(0.878, 0.165, 0.482, 0.14), // Rose-Pink mist
-                Rgba(1.000, 0.580, 0.141, 0.14), // Warm Tangerine mist
+                Rgba(0.995, 0.960, 0.968, 0.58),
+                Rgba(0.992, 0.915, 0.935, 0.50),
+                Rgba(0.882, 0.176, 0.294, 0.10),
             )
         } else {
             (
-                Rgba(0.180, 0.035, 0.095, 0.26),
-                Rgba(0.200, 0.075, 0.035, 0.24),
-                Rgba(0.878, 0.165, 0.482, 0.24), // Rose-Pink glow
-                Rgba(1.000, 0.549, 0.141, 0.22), // Sunset-Orange glow
+                Rgba(0.110, 0.020, 0.050, 0.44),
+                Rgba(0.290, 0.038, 0.105, 0.34),
+                Rgba(0.882, 0.176, 0.294, 0.15),
             )
         };
         if let Ok(bg) = vertical_gradient_brush(rt, 0.0, h, base_top, base_bot) {
@@ -1468,34 +1453,23 @@ fn draw_settings(
         } else if let Ok(vb) = solid_brush(rt, theme.window_veil) {
             rt.FillRectangle(&full_r, &vb);
         }
-        if let Ok(pg) = radial_glow_brush(
+        if let Ok(rg) = radial_glow_brush(
             rt,
-            w * 0.14,
-            h * 0.16,
-            w * 0.68,
-            h * 0.72,
-            pink_glow,
-            Rgba(pink_glow.0, pink_glow.1, pink_glow.2, 0.0),
+            w * 0.50,
+            h * 0.98,
+            w * 0.72,
+            h * 0.58,
+            ruby_glow,
+            Rgba(ruby_glow.0, ruby_glow.1, ruby_glow.2, 0.0),
         ) {
-            rt.FillRectangle(&full_r, &pg);
-        }
-        if let Ok(og) = radial_glow_brush(
-            rt,
-            w * 0.88,
-            h * 0.86,
-            w * 0.68,
-            h * 0.72,
-            orange_glow,
-            Rgba(orange_glow.0, orange_glow.1, orange_glow.2, 0.0),
-        ) {
-            rt.FillRectangle(&full_r, &og);
+            rt.FillRectangle(&full_r, &rg);
         }
 
-        // Titlebar icon (exact 1:1 DPI Fluent 2 app icon) + title text
+        // Titlebar icon (exact 1:1 DPI Fluent app icon) + title text
         draw_app_icon_bmp(rt, win.app_icon_title_bmp.as_ref(), 25.0, 24.0, 19.0);
         draw_simple_text(
             rt,
-            "Nugget",
+            "Nuggetly",
             &ctx.fmt_set_titlebar,
             Rgba(theme.ink_primary, theme.ink_primary, theme.ink_primary, title_alpha),
             D2D_RECT_F { left: 42.0, top: 10.0, right: (w - 148.0).max(120.0), bottom: 38.0 },
@@ -1746,11 +1720,11 @@ fn draw_settings(
             }
         }
 
-        // Subtle outer 1px window border matching Sunset Glass theme
+        // Subtle outer 1px window border matching Ruby Velvet theme
         let frame_col = if theme.is_light {
-            Rgba(0.86, 0.28, 0.46, 0.20)
+            Rgba(0.82, 0.18, 0.32, 0.22)
         } else {
-            Rgba(1.0, 0.66, 0.76, 0.16)
+            Rgba(1.0, 0.44, 0.56, 0.22)
         };
         if !is_max {
             if let Ok(fb) = solid_brush(rt, frame_col) {
@@ -1928,16 +1902,16 @@ fn draw_taskbar_preview(
         radiusY: CARD_RADIUS,
     };
     unsafe {
-        // 1. Warm Pink & Orange Sunset Bloom Wallpaper base gradient
+        // 1. Ruby Velvet Wallpaper base gradient
         let (c_top, c_bot) = if theme.is_light {
             (
-                Rgba(0.992, 0.902, 0.933, 1.0), // Soft blush
-                Rgba(0.996, 0.941, 0.894, 1.0), // Soft peach
+                Rgba(0.992, 0.915, 0.935, 1.0), // Soft blush
+                Rgba(0.985, 0.865, 0.895, 1.0), // Soft ruby tint
             )
         } else {
             (
-                Rgba(0.145, 0.043, 0.098, 1.0), // Deep rose-plum
-                Rgba(0.165, 0.075, 0.047, 1.0), // Deep sunset-amber
+                Rgba(0.110, 0.020, 0.050, 1.0), // Black-cherry
+                Rgba(0.240, 0.038, 0.095, 1.0), // Deep velvet crimson
             )
         };
         if let Ok(bg) = vertical_gradient_brush(rt, r.top, r.bottom, c_top, c_bot) {
@@ -1947,18 +1921,18 @@ fn draw_taskbar_preview(
         // Clip inside rounded preview card
         rt.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
-        // 2. Layered soft radial Sunset Bloom petals (zero hard edges)
+        // 2. Layered soft radial Ruby Velvet petals (zero hard edges)
         let petals = if theme.is_light {
             [
-                (0.28, 0.24, 0.38, 1.02, Rgba(0.92, 0.24, 0.52, 0.26)),
-                (0.54, 0.46, 0.42, 1.05, Rgba(1.00, 0.42, 0.46, 0.24)),
-                (0.76, 0.54, 0.38, 0.98, Rgba(1.00, 0.62, 0.22, 0.28)),
+                (0.28, 0.24, 0.38, 1.02, Rgba(0.60, 0.07, 0.20, 0.22)),
+                (0.54, 0.46, 0.42, 1.05, Rgba(0.88, 0.18, 0.29, 0.20)),
+                (0.76, 0.54, 0.38, 0.98, Rgba(0.96, 0.69, 0.25, 0.16)),
             ]
         } else {
             [
-                (0.28, 0.22, 0.36, 1.00, Rgba(0.88, 0.16, 0.48, 0.44)),
-                (0.52, 0.46, 0.44, 1.15, Rgba(1.00, 0.31, 0.42, 0.34)),
-                (0.74, 0.54, 0.38, 1.02, Rgba(1.00, 0.58, 0.15, 0.38)),
+                (0.28, 0.22, 0.36, 1.00, Rgba(0.60, 0.07, 0.20, 0.48)),
+                (0.52, 0.46, 0.44, 1.15, Rgba(0.88, 0.18, 0.29, 0.36)),
+                (0.74, 0.54, 0.38, 1.02, Rgba(0.96, 0.69, 0.25, 0.20)),
             ]
         };
         for (px, py, rx, ry, col) in petals {
@@ -2239,7 +2213,7 @@ fn draw_taskbar_preview(
             D2D_RECT_F { left: tray_left + 28.0, top: tb_top, right: tray_r, bottom: r.bottom },
         );
 
-        // 5. High-fidelity miniature Nugget widget (never overlaps dock or tray)
+        // 5. High-fidelity miniature Nuggetly widget (never overlaps dock or tray)
         let left_avail = (dock_left - (r.left + 8.0) - 8.0).max(96.0);
         let right_avail = (tray_left - dock_right - 12.0).max(96.0);
         let side_avail = left_avail.min(right_avail);
@@ -2287,8 +2261,8 @@ fn draw_taskbar_preview(
             rt,
             art_r.top,
             art_r.bottom,
-            Rgba(0.875, 0.173, 0.486, 1.0), // #DF2C7C
-            Rgba(1.000, 0.557, 0.169, 1.0), // #FF8E2B
+            Rgba(0.478, 0.067, 0.169, 1.0), // #7A112B
+            Rgba(0.882, 0.176, 0.294, 1.0), // #E12D4B
         ) {
             rt.FillRoundedRectangle(&art_rr, &ag);
         }
@@ -2298,8 +2272,8 @@ fn draw_taskbar_preview(
             art_r.top + 6.0,
             14.0,
             14.0,
-            Rgba(1.0, 0.84, 0.52, 0.45),
-            Rgba(1.0, 0.84, 0.52, 0.0),
+            Rgba(0.96, 0.74, 0.34, 0.38),
+            Rgba(0.96, 0.74, 0.34, 0.0),
         ) {
             rt.FillRoundedRectangle(&art_rr, &ag2);
         }
@@ -2874,15 +2848,15 @@ fn draw_about_tab(
     draw_app_icon_bmp(rt, win.app_icon_hero_bmp.as_ref(), cx + 40.0, hero_y + hero_h * 0.5, 44.0);
     draw_simple_text(
         rt,
-        "Nugget",
+        "Nuggetly",
         &ctx.fmt_set_body_strong,
         theme.text_primary,
-        D2D_RECT_F { left: cx + 76.0, top: hero_y + 18.0, right: cx + 140.0, bottom: hero_y + 42.0 },
+        D2D_RECT_F { left: cx + 76.0, top: hero_y + 18.0, right: cx + 144.0, bottom: hero_y + 42.0 },
     );
 
     // Accent version pill badge (centered text, snug to title)
     unsafe {
-        let badge_r = D2D_RECT_F { left: cx + 134.0, top: hero_y + 20.0, right: cx + 186.0, bottom: hero_y + 40.0 };
+        let badge_r = D2D_RECT_F { left: cx + 146.0, top: hero_y + 20.0, right: cx + 198.0, bottom: hero_y + 40.0 };
         let badge = D2D1_ROUNDED_RECT {
             rect: badge_r,
             radiusX: 10.0,

@@ -852,9 +852,9 @@ fn main() {
         || args.iter().any(|a| a.eq_ignore_ascii_case("--preview"));
 
     let mutex_name = if preview_mode {
-        "Global\\Nugget_Preview"
+        "Global\\Nuggetly_Preview"
     } else {
-        "Global\\Nugget_SingleInstance"
+        "Global\\Nuggetly_SingleInstance"
     };
 
     unsafe {
