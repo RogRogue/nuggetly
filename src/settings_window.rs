@@ -1,6 +1,6 @@
 use crate::flyout::{enable_blur_behind, get_taskbar_dpi};
 use crate::i18n;
-use crate::icon::{create_app_hicon, create_d2d_app_icon};
+use crate::icon::{create_app_hicon, create_d2d_app_icon, create_d2d_bgra_bitmap};
 use crate::renderer::{
     draw_simple_text, point_in_rect, radial_glow_brush, solid_brush, vertical_gradient_brush,
     LayeredSurface, RenderContext, Rgba,
@@ -13,12 +13,17 @@ use windows::core::PCWSTR;
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_BEZIER_SEGMENT, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN, D2D_POINT_2F, D2D_RECT_F,
+    D2D1_BEZIER_SEGMENT, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP,
+    D2D_POINT_2F, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
     ID2D1Bitmap, ID2D1RenderTarget, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_ELLIPSE, D2D1_LAYER_OPTIONS_NONE,
-    D2D1_LAYER_PARAMETERS, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
+    D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_RANGE,
 };
 use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWINDOWATTRIBUTE,
@@ -44,6 +49,10 @@ pub const SETTINGS_INIT_W_DIP: f32 = 840.0;
 pub const SETTINGS_INIT_H_DIP: f32 = 620.0;
 pub const SETTINGS_MIN_W_DIP: f32 = 600.0;
 pub const SETTINGS_MIN_H_DIP: f32 = 440.0;
+
+const PREVIEW_COVER_32_BGRA: &[u8] = include_bytes!("../assets/preview_cover_32.bgra");
+const DOCK_EXPLORER_32_BGRA: &[u8] = include_bytes!("../assets/dock_explorer_32.bgra");
+const DOCK_SPOTIFY_32_BGRA: &[u8] = include_bytes!("../assets/dock_spotify_32.bgra");
 
 const DWMWA_SYSTEMBACKDROP_TYPE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(38);
 const DWMSBT_TABBEDWINDOW: i32 = 4; // Official Windows 11 Mica Alt
@@ -252,6 +261,9 @@ pub struct SettingsWindow {
     surface: LayeredSurface,
     app_icon_title_bmp: Option<ID2D1Bitmap>,
     app_icon_hero_bmp: Option<ID2D1Bitmap>,
+    preview_cover_bmp: Option<ID2D1Bitmap>,
+    dock_explorer_bmp: Option<ID2D1Bitmap>,
+    dock_spotify_bmp: Option<ID2D1Bitmap>,
     hicon_big: (HICON, bool),
     hicon_small: (HICON, bool),
     pub width_dip: f32,
@@ -396,12 +408,18 @@ impl SettingsWindow {
             let surface = LayeredSurface::new(ctx, w_px.max(1), h_px.max(1), dpi)?;
             let app_icon_title_bmp = create_d2d_app_icon(&surface.rt, (19.0 * scale).round().max(16.0) as u32);
             let app_icon_hero_bmp = create_d2d_app_icon(&surface.rt, (44.0 * scale).round().max(32.0) as u32);
+            let preview_cover_bmp = create_d2d_bgra_bitmap(&surface.rt, 32, PREVIEW_COVER_32_BGRA);
+            let dock_explorer_bmp = create_d2d_bgra_bitmap(&surface.rt, 32, DOCK_EXPLORER_32_BGRA);
+            let dock_spotify_bmp = create_d2d_bgra_bitmap(&surface.rt, 32, DOCK_SPOTIFY_32_BGRA);
 
             Ok(Self {
                 hwnd,
                 surface,
                 app_icon_title_bmp,
                 app_icon_hero_bmp,
+                preview_cover_bmp,
+                dock_explorer_bmp,
+                dock_spotify_bmp,
                 hicon_big,
                 hicon_small,
                 width_dip: SETTINGS_INIT_W_DIP,
@@ -539,6 +557,12 @@ impl SettingsWindow {
                     create_d2d_app_icon(&new_surface.rt, (19.0 * scale).round().max(16.0) as u32);
                 self.app_icon_hero_bmp =
                     create_d2d_app_icon(&new_surface.rt, (44.0 * scale).round().max(32.0) as u32);
+                self.preview_cover_bmp =
+                    create_d2d_bgra_bitmap(&new_surface.rt, 32, PREVIEW_COVER_32_BGRA);
+                self.dock_explorer_bmp =
+                    create_d2d_bgra_bitmap(&new_surface.rt, 32, DOCK_EXPLORER_32_BGRA);
+                self.dock_spotify_bmp =
+                    create_d2d_bgra_bitmap(&new_surface.rt, 32, DOCK_SPOTIFY_32_BGRA);
                 self.surface = new_surface;
             }
         }
@@ -1174,6 +1198,9 @@ impl Drop for SettingsWindow {
     fn drop(&mut self) {
         self.app_icon_title_bmp = None;
         self.app_icon_hero_bmp = None;
+        self.preview_cover_bmp = None;
+        self.dock_explorer_bmp = None;
+        self.dock_spotify_bmp = None;
         unsafe {
             if self.hicon_big.1 && !self.hicon_big.0.is_invalid() {
                 let _ = DestroyIcon(self.hicon_big.0);
@@ -1194,7 +1221,7 @@ impl Drop for SettingsWindow {
 
 const PAGE_TITLE_Y: f32 = TITLEBAR_H + 6.0;
 const GEN_PREVIEW_Y: f32 = TITLEBAR_H + 50.0;
-const GEN_PREVIEW_H: f32 = 114.0;
+const GEN_PREVIEW_H: f32 = 128.0;
 const GEN_SEC_APP_Y: f32 = GEN_PREVIEW_Y + GEN_PREVIEW_H + 14.0;
 const GEN_POS_Y: f32 = GEN_SEC_APP_Y + 24.0;
 const GEN_LYRICS_Y: f32 = GEN_POS_Y + CARD_H + 4.0;
@@ -1914,181 +1941,204 @@ fn draw_taskbar_preview(
         radiusX: CARD_RADIUS,
         radiusY: CARD_RADIUS,
     };
+
+    // Layout geometry computed first so the dynamic spotlight tracks the widget smoothly
+    let tb_h = 42.0;
+    let tb_top = r.bottom - tb_h;
+    let mid_y = tb_top + tb_h * 0.5;
+    let center_x = (r.left + r.right) * 0.5;
+
+    // Centered dock: Start + File Explorer + Spotify + Active Nuggetly (4 crisp icons)
+    let dock_pitch = 23.0;
+    let dock_half = dock_pitch * 1.95; // ~45px each side of center
+    let dock_left = center_x - dock_half;
+    let dock_right = center_x + dock_half;
+
+    // Right system tray: Wi-Fi + Volume + clock
+    let tray_r = r.right - 10.0;
+    let tray_left = tray_r - 58.0;
+
+    // Faithful miniature Nuggetly widget position & width (smoothly tracks Left/Right & Lyrics)
+    let left_avail = (dock_left - (r.left + 8.0) - 8.0).max(120.0);
+    let right_avail = (tray_left - dock_right - 10.0).max(120.0);
+    let cur_avail = lerp(left_avail, right_avail, win.preview_pos_x);
+    let desired_w = lerp(148.0, 232.0, win.preview_lyrics_t);
+    let widget_w = desired_w.min(cur_avail);
+    let left_x = r.left + 8.0;
+    let right_x = (tray_left - 8.0 - widget_w).max(dock_right + 8.0);
+    let wx = lerp(left_x, right_x, win.preview_pos_x);
+    let spot_cx = wx + widget_w * 0.5;
+
     unsafe {
-        // 1. Ruby Velvet Wallpaper base gradient
+        // 1. Concept 3 Sky: Deep obsidian-plum backdrop
         let (c_top, c_bot) = if theme.is_light {
             (
-                Rgba(0.992, 0.915, 0.935, 1.0), // Soft blush
-                Rgba(0.985, 0.865, 0.895, 1.0), // Soft ruby tint
+                Rgba(0.980, 0.949, 0.961, 1.0),
+                Rgba(0.957, 0.898, 0.922, 1.0),
             )
         } else {
             (
-                Rgba(0.110, 0.020, 0.050, 1.0), // Black-cherry
-                Rgba(0.240, 0.038, 0.095, 1.0), // Deep velvet crimson
+                Rgba(0.043, 0.016, 0.035, 1.0), // #0B0409
+                Rgba(0.086, 0.024, 0.059, 1.0), // #16060F
             )
         };
         if let Ok(bg) = vertical_gradient_brush(rt, r.top, r.bottom, c_top, c_bot) {
             rt.FillRoundedRectangle(&rr, &bg);
         }
 
-        // Clip inside rounded preview card
+        // Clip all artwork strictly inside the rounded preview card
         rt.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
-        // 2. Layered soft radial Ruby Velvet petals (zero hard edges)
-        let petals = if theme.is_light {
-            [
-                (0.28, 0.24, 0.38, 1.02, Rgba(0.60, 0.07, 0.20, 0.22)),
-                (0.54, 0.46, 0.42, 1.05, Rgba(0.88, 0.18, 0.29, 0.20)),
-                (0.76, 0.54, 0.38, 0.98, Rgba(0.96, 0.69, 0.25, 0.16)),
-            ]
+        // 2. Dynamic Ruby Spotlight Halo anchored directly above the widget (glides Left <-> Right)
+        let spot_col = if theme.is_light {
+            Rgba(0.882, 0.176, 0.294, 0.22)
         } else {
-            [
-                (0.28, 0.22, 0.36, 1.00, Rgba(0.60, 0.07, 0.20, 0.48)),
-                (0.52, 0.46, 0.44, 1.15, Rgba(0.88, 0.18, 0.29, 0.36)),
-                (0.74, 0.54, 0.38, 1.02, Rgba(0.96, 0.69, 0.25, 0.20)),
-            ]
+            Rgba(0.941, 0.243, 0.369, 0.44)
         };
-        for (px, py, rx, ry, col) in petals {
-            if let Ok(gb) = radial_glow_brush(
-                rt,
-                r.left + cw * px,
-                r.top + height * py,
-                cw * rx,
-                height * ry,
-                col,
-                Rgba(col.0, col.1, col.2, 0.0),
-            ) {
-                rt.FillRectangle(&r, &gb);
-            }
+        if let Ok(sp) = radial_glow_brush(
+            rt,
+            spot_cx,
+            tb_top + 4.0,
+            (widget_w * 0.92).max(140.0),
+            height * 0.88,
+            spot_col,
+            Rgba(spot_col.0, spot_col.1, spot_col.2, 0.0),
+        ) {
+            rt.FillRectangle(&r, &sp);
         }
 
-        // Soft curved Bloom silk ribbon arcs
-        let ribbon_col = if theme.is_light {
-            Rgba(1.0, 1.0, 1.0, 0.28)
+        // Soft ambient plum counter-glow opposite the widget
+        let counter_x = if spot_cx < center_x {
+            r.left + cw * 0.78
         } else {
-            Rgba(0.55, 0.78, 1.0, 0.14)
+            r.left + cw * 0.22
         };
-        if let Ok(rb) = solid_brush(rt, ribbon_col) {
-            for (y0, bend1, bend2, sw) in [
-                (0.52_f32, -0.34_f32, 0.24_f32, 14.0_f32),
-                (0.66_f32, 0.28_f32, -0.22_f32, 9.0_f32),
-            ] {
+        let counter_col = if theme.is_light {
+            Rgba(0.55, 0.12, 0.28, 0.08)
+        } else {
+            Rgba(0.361, 0.071, 0.204, 0.28)
+        };
+        if let Ok(cg) = radial_glow_brush(
+            rt,
+            counter_x,
+            r.top + height * 0.20,
+            cw * 0.44,
+            height * 0.75,
+            counter_col,
+            Rgba(counter_col.0, counter_col.1, counter_col.2, 0.0),
+        ) {
+            rt.FillRectangle(&r, &cg);
+        }
+
+        // 3. Three delicate translucent soundwave Bezier arcs across the sky
+        let wave_specs = if theme.is_light {
+            [
+                (0.46_f32, -0.26_f32, 0.28_f32, -0.14_f32, 1.2_f32, Rgba(0.88, 0.18, 0.32, 0.20)),
+                (0.56_f32, 0.20_f32, -0.32_f32, -0.06_f32, 1.0_f32, Rgba(0.65, 0.16, 0.34, 0.14)),
+                (0.36_f32, 0.22_f32, -0.14_f32, -0.16_f32, 1.0_f32, Rgba(0.94, 0.24, 0.37, 0.12)),
+            ]
+        } else {
+            [
+                (0.46_f32, -0.26_f32, 0.28_f32, -0.14_f32, 1.2_f32, Rgba(1.00, 0.44, 0.55, 0.24)),
+                (0.56_f32, 0.20_f32, -0.32_f32, -0.06_f32, 1.0_f32, Rgba(1.00, 0.75, 0.81, 0.13)),
+                (0.36_f32, 0.22_f32, -0.14_f32, -0.16_f32, 1.0_f32, Rgba(0.94, 0.24, 0.37, 0.13)),
+            ]
+        };
+        for (y0, b1, b2, yend, sw, col) in wave_specs {
+            if let Ok(wb) = solid_brush(rt, col) {
                 if let Ok(geom) = ctx.d2d_factory.CreatePathGeometry() {
                     if let Ok(sink) = geom.Open() {
+                        let base_y = r.top + (tb_top - r.top) * y0;
                         sink.BeginFigure(
-                            D2D_POINT_2F { x: r.left - 10.0, y: r.top + height * y0 },
+                            D2D_POINT_2F { x: r.left - 8.0, y: base_y },
                             D2D1_FIGURE_BEGIN_HOLLOW,
                         );
                         sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                            point1: D2D_POINT_2F { x: r.left + cw * 0.32, y: r.top + height * (y0 + bend1) },
-                            point2: D2D_POINT_2F { x: r.left + cw * 0.68, y: r.top + height * (y0 + bend2) },
-                            point3: D2D_POINT_2F { x: r.right + 10.0, y: r.top + height * (y0 - 0.10) },
+                            point1: D2D_POINT_2F { x: r.left + cw * 0.24, y: base_y + height * b1 },
+                            point2: D2D_POINT_2F { x: r.left + cw * 0.58, y: base_y + height * b2 },
+                            point3: D2D_POINT_2F { x: r.right + 8.0, y: base_y + height * yend },
                         });
                         sink.EndFigure(D2D1_FIGURE_END_OPEN);
                         if sink.Close().is_ok() {
-                            rt.DrawGeometry(&geom, &rb, sw, None);
+                            rt.DrawGeometry(&geom, &wb, sw, None);
                         }
                     }
                 }
             }
         }
 
-        // 3. Floating frosted header pills (Live Preview + dynamic status)
-        let pill_bg = if theme.is_light {
-            Rgba(1.0, 1.0, 1.0, 0.62)
+        // 4. Unified top-right frosted capsule ("● Live · Left · Lyrics on")
+        let pos_txt = if p.position == WidgetPosition::Left { s.pos_left } else { s.pos_right };
+        let lyr_txt = if p.show_lyrics { s.preview_lyrics_on } else { s.preview_lyrics_off };
+        let live_word = if p.language == AppLanguage::Tr || s.preview_label.starts_with("Can") {
+            "Canlı"
         } else {
-            Rgba(0.06, 0.08, 0.13, 0.46)
+            "Live"
+        };
+        let status_txt = format!("{live_word} · {pos_txt} · {lyr_txt}");
+        let status_w = (status_txt.chars().count() as f32 * 4.7 + 28.0).clamp(96.0, 148.0);
+        let pill_r = D2D_RECT_F {
+            left: r.right - 12.0 - status_w,
+            top: r.top + 10.0,
+            right: r.right - 12.0,
+            bottom: r.top + 31.0,
+        };
+        let pill_rr = D2D1_ROUNDED_RECT { rect: pill_r, radiusX: 10.5, radiusY: 10.5 };
+        let pill_bg = if theme.is_light {
+            Rgba(1.0, 1.0, 1.0, 0.72)
+        } else {
+            Rgba(0.071, 0.020, 0.047, 0.62)
         };
         let pill_bd = if theme.is_light {
-            Rgba(0.0, 0.0, 0.0, 0.08)
+            Rgba(0.82, 0.18, 0.32, 0.18)
         } else {
-            Rgba(1.0, 1.0, 1.0, 0.12)
-        };
-        let left_pill = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                left: r.left + 12.0,
-                top: r.top + 10.0,
-                right: r.left + 104.0,
-                bottom: r.top + 30.0,
-            },
-            radiusX: 10.0,
-            radiusY: 10.0,
+            Rgba(1.0, 0.70, 0.78, 0.18)
         };
         if let Ok(pb) = solid_brush(rt, pill_bg) {
-            rt.FillRoundedRectangle(&left_pill, &pb);
+            rt.FillRoundedRectangle(&pill_rr, &pb);
         }
         if let Ok(pbd) = solid_brush(rt, pill_bd) {
-            rt.DrawRoundedRectangle(&left_pill, &pbd, 1.0, None);
+            rt.DrawRoundedRectangle(&pill_rr, &pbd, 1.0, None);
         }
-        let live_dot = D2D1_ELLIPSE {
-            point: D2D_POINT_2F { x: left_pill.rect.left + 10.0, y: left_pill.rect.top + 10.0 },
+        let dot = D2D1_ELLIPSE {
+            point: D2D_POINT_2F { x: pill_r.left + 11.0, y: (pill_r.top + pill_r.bottom) * 0.5 },
             radiusX: 2.8,
             radiusY: 2.8,
         };
-        if let Ok(db) = solid_brush(rt, Rgba(0.235, 0.796, 0.353, 0.96)) {
-            rt.FillEllipse(&live_dot, &db);
-        }
-        draw_simple_text(
-            rt,
-            s.preview_label,
-            &ctx.fmt_set_preview_sub,
-            theme.text_primary,
-            D2D_RECT_F {
-                left: left_pill.rect.left + 18.0,
-                top: left_pill.rect.top,
-                right: left_pill.rect.right - 8.0,
-                bottom: left_pill.rect.bottom,
-            },
-        );
-
-        let pos_txt = if p.position == WidgetPosition::Left { s.pos_left } else { s.pos_right };
-        let lyr_txt = if p.show_lyrics { s.preview_lyrics_on } else { s.preview_lyrics_off };
-        let status_txt = format!("{pos_txt} · {lyr_txt}");
-        let status_w = (status_txt.chars().count() as f32 * 5.6 + 20.0).clamp(84.0, 148.0);
-        let right_pill = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                left: r.right - 12.0 - status_w,
-                top: r.top + 10.0,
-                right: r.right - 12.0,
-                bottom: r.top + 30.0,
-            },
-            radiusX: 10.0,
-            radiusY: 10.0,
-        };
-        if let Ok(pb) = solid_brush(rt, pill_bg) {
-            rt.FillRoundedRectangle(&right_pill, &pb);
-        }
-        if let Ok(pbd) = solid_brush(rt, pill_bd) {
-            rt.DrawRoundedRectangle(&right_pill, &pbd, 1.0, None);
+        if let Ok(db) = solid_brush(rt, Rgba(theme.accent.0, theme.accent.1, theme.accent.2, 1.0)) {
+            rt.FillEllipse(&dot, &db);
         }
         draw_simple_text(
             rt,
             &status_txt,
             &ctx.fmt_set_preview_sub,
-            theme.text_secondary,
+            theme.text_primary,
             D2D_RECT_F {
-                left: right_pill.rect.left + 10.0,
-                top: right_pill.rect.top,
-                right: right_pill.rect.right - 10.0,
-                bottom: right_pill.rect.bottom,
+                left: pill_r.left + 19.0,
+                top: pill_r.top,
+                right: pill_r.right - 9.0,
+                bottom: pill_r.bottom,
             },
         );
 
-        // 4. Authentic miniature frosted Windows 11 Taskbar
-        let tb_h = 38.0;
-        let tb_top = r.bottom - tb_h;
+        // 5. Full-width authentic Windows 11 translucent taskbar + glowing ruby highlight above widget
         let tb_col = if theme.is_light {
-            Rgba(0.957, 0.969, 0.988, 0.88)
+            Rgba(0.955, 0.962, 0.978, 0.90)
         } else {
-            Rgba(0.078, 0.086, 0.110, 0.86)
+            Rgba(0.039, 0.024, 0.043, 0.90) // #0A060B
         };
         if let Ok(tb) = solid_brush(rt, tb_col) {
-            rt.FillRectangle(&D2D_RECT_F { left: r.left, top: tb_top, right: r.right, bottom: r.bottom }, &tb);
+            rt.FillRectangle(
+                &D2D_RECT_F { left: r.left, top: tb_top, right: r.right, bottom: r.bottom },
+                &tb,
+            );
         }
-        if let Ok(sep) = solid_brush(
-            rt,
-            Rgba(theme.ink_primary, theme.ink_primary, theme.ink_primary, 0.12),
-        ) {
+        let tb_line_col = if theme.is_light {
+            Rgba(0.0, 0.0, 0.0, 0.12)
+        } else {
+            Rgba(1.0, 0.72, 0.80, 0.15)
+        };
+        if let Ok(sep) = solid_brush(rt, tb_line_col) {
             rt.DrawLine(
                 D2D_POINT_2F { x: r.left, y: tb_top + 0.5 },
                 D2D_POINT_2F { x: r.right, y: tb_top + 0.5 },
@@ -2098,260 +2148,241 @@ fn draw_taskbar_preview(
             );
         }
 
-        // Centered Windows 11 dock: 4-pane Start + Search pill + 3 Fluent app icons
-        let center_x = (r.left + r.right) * 0.5;
-        let mid_y = tb_top + tb_h * 0.5;
-        let dock_left = center_x - 61.0;
-        let dock_right = center_x + 61.0;
-
-        // 4-pane Windows 11 Start button (12x12)
-        let st_col = if theme.is_light {
-            Rgba(0.0, 0.471, 0.831, 1.0) // #0078D4
-        } else {
-            Rgba(0.227, 0.659, 1.0, 1.0) // #3AA8FF
-        };
-        if let Ok(sb) = solid_brush(rt, st_col) {
-            let sx = dock_left;
-            let sy = mid_y - 6.0;
-            for (dx, dy) in [(0.0, 0.0), (6.8, 0.0), (0.0, 6.8), (6.8, 6.8)] {
-                rt.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: sx + dx,
-                            top: sy + dy,
-                            right: sx + dx + 5.2,
-                            bottom: sy + dy + 5.2,
-                        },
-                        radiusX: 1.0,
-                        radiusY: 1.0,
-                    },
-                    &sb,
+        // Dynamic glowing ruby line along taskbar top edge right above the widget
+        let stops = [
+            D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: Rgba(theme.accent.0, theme.accent.1, theme.accent.2, 0.0).to_d2d(),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.5,
+                color: Rgba(theme.accent.0, theme.accent.1, theme.accent.2, 0.95).to_d2d(),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: Rgba(theme.accent.0, theme.accent.1, theme.accent.2, 0.0).to_d2d(),
+            },
+        ];
+        if let Ok(stop_col) = rt.CreateGradientStopCollection(
+            &stops,
+            D2D1_GAMMA_2_2,
+            D2D1_EXTEND_MODE_CLAMP,
+        ) {
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: D2D_POINT_2F { x: wx, y: tb_top + 0.5 },
+                endPoint: D2D_POINT_2F { x: wx + widget_w, y: tb_top + 0.5 },
+            };
+            if let Ok(hgrad) = rt.CreateLinearGradientBrush(&props, None, &stop_col) {
+                rt.DrawLine(
+                    D2D_POINT_2F { x: wx, y: tb_top + 0.75 },
+                    D2D_POINT_2F { x: wx + widget_w, y: tb_top + 0.75 },
+                    &hgrad,
+                    1.5,
+                    None,
                 );
             }
         }
 
-        // Mini translucent Search pill (34x16)
-        let srch_l = dock_left + 19.0;
-        let srch_rr = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                left: srch_l,
-                top: mid_y - 8.0,
-                right: srch_l + 34.0,
-                bottom: mid_y + 8.0,
-            },
-            radiusX: 8.0,
-            radiusY: 8.0,
+        // 6. Centered Windows 11 Dock: Official Start + File Explorer + Spotify + Active Nuggetly
+        let slot_cx = |idx: usize| -> f32 {
+            center_x + (idx as f32 - 1.5) * dock_pitch
         };
-        if let Ok(sb) = solid_brush(
-            rt,
-            Rgba(theme.ink_primary, theme.ink_primary, theme.ink_primary, if theme.is_light { 0.08 } else { 0.10 }),
-        ) {
-            rt.FillRoundedRectangle(&srch_rr, &sb);
-        }
-        if let Ok(sbd) = solid_brush(
-            rt,
-            Rgba(theme.ink_primary, theme.ink_primary, theme.ink_primary, 0.14),
-        ) {
-            rt.DrawRoundedRectangle(&srch_rr, &sbd, 0.8, None);
-        }
-        draw_simple_text(
-            rt,
-            "\u{E721}",
-            &ctx.fmt_set_preview_icon,
-            theme.text_secondary,
-            D2D_RECT_F { left: srch_l + 4.0, top: mid_y - 8.0, right: srch_l + 18.0, bottom: mid_y + 8.0 },
-        );
 
-        // 3 refined glass app icons with Fluent glyphs + active indicator under Settings
-        let icon_specs = [
-            ("\u{E8B7}", false, Rgba(0.95, 0.72, 0.22, 0.92)), // Explorer
-            ("\u{E756}", false, theme.text_secondary),         // Terminal
-            ("\u{E713}", true, theme.text_primary),            // Settings (active)
+        // 6a. Official Windows 11 Start Logo (4 crisp equal panes with Fluent blue diagonal gradient)
+        let st_cx = slot_cx(0);
+        let st_top = mid_y - 7.5;
+        let st_left = st_cx - 7.5;
+        let st_stops = [
+            D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: Rgba(0.298, 0.761, 1.0, 1.0).to_d2d(), // #4CC2FF
+            },
+            D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: Rgba(0.0, 0.471, 0.831, 1.0).to_d2d(), // #0078D4
+            },
         ];
-        for (i, (glyph, is_active, col)) in icon_specs.iter().enumerate() {
-            let ix = srch_l + 42.0 + i as f32 * 22.0;
-            let ir = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: ix,
-                    top: mid_y - 9.0,
-                    right: ix + 18.0,
-                    bottom: mid_y + 9.0,
-                },
-                radiusX: 4.0,
-                radiusY: 4.0,
+        if let Ok(st_col) = rt.CreateGradientStopCollection(
+            &st_stops,
+            D2D1_GAMMA_2_2,
+            D2D1_EXTEND_MODE_CLAMP,
+        ) {
+            let st_props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: D2D_POINT_2F { x: st_left, y: st_top },
+                endPoint: D2D_POINT_2F { x: st_left + 15.0, y: st_top + 15.0 },
             };
-            if *is_active {
-                if let Ok(ab) = solid_brush(
-                    rt,
-                    Rgba(theme.ink_primary, theme.ink_primary, theme.ink_primary, if theme.is_light { 0.08 } else { 0.11 }),
-                ) {
-                    rt.FillRoundedRectangle(&ir, &ab);
-                }
-                if let Ok(ind) = solid_brush(rt, Rgba(theme.accent.0, theme.accent.1, theme.accent.2, 1.0)) {
+            if let Ok(sb) = rt.CreateLinearGradientBrush(&st_props, None, &st_col) {
+                for (dx, dy) in [(0.0_f32, 0.0_f32), (8.2_f32, 0.0_f32), (0.0_f32, 8.2_f32), (8.2_f32, 8.2_f32)] {
                     rt.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F { left: ix + 6.0, top: r.bottom - 3.5, right: ix + 12.0, bottom: r.bottom - 1.5 },
-                            radiusX: 1.0,
-                            radiusY: 1.0,
+                            rect: D2D_RECT_F {
+                                left: st_left + dx,
+                                top: st_top + dy,
+                                right: st_left + dx + 6.8,
+                                bottom: st_top + dy + 6.8,
+                            },
+                            radiusX: 0.9,
+                            radiusY: 0.9,
                         },
-                        &ind,
+                        &sb,
                     );
                 }
             }
-            draw_simple_text(rt, glyph, &ctx.fmt_set_preview_icon, *col, ir.rect);
         }
 
-        // Authentic right system tray: Wi-Fi + Volume + crisp clock text
-        let tray_r = r.right - 10.0;
-        let tray_left = tray_r - 68.0;
+        // 6b. Official Windows 11 File Explorer icon
+        draw_app_icon_bmp(rt, win.dock_explorer_bmp.as_ref(), slot_cx(1), mid_y, 17.0);
+
+        // 6c. Official Spotify icon
+        draw_app_icon_bmp(rt, win.dock_spotify_bmp.as_ref(), slot_cx(2), mid_y, 16.0);
+
+        // 6d. Active Nuggetly icon with subtle active tile + glowing ruby indicator bar
+        let nug_cx = slot_cx(3);
+        let nug_tile = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: nug_cx - 11.5,
+                top: mid_y - 11.5,
+                right: nug_cx + 11.5,
+                bottom: mid_y + 11.5,
+            },
+            radiusX: 4.5,
+            radiusY: 4.5,
+        };
+        if let Ok(ab) = solid_brush(
+            rt,
+            Rgba(theme.ink_primary, theme.ink_primary, theme.ink_primary, if theme.is_light { 0.09 } else { 0.11 }),
+        ) {
+            rt.FillRoundedRectangle(&nug_tile, &ab);
+        }
+        draw_app_icon_bmp(rt, win.app_icon_title_bmp.as_ref(), nug_cx, mid_y, 16.5);
+        if let Ok(ind) = solid_brush(rt, Rgba(theme.accent.0, theme.accent.1, theme.accent.2, 1.0)) {
+            rt.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: nug_cx - 4.5,
+                        top: r.bottom - 4.0,
+                        right: nug_cx + 4.5,
+                        bottom: r.bottom - 1.8,
+                    },
+                    radiusX: 1.1,
+                    radiusY: 1.1,
+                },
+                &ind,
+            );
+        }
+
+        // 7. Right system tray: Wi-Fi + Volume + clock (18:53)
         draw_simple_text(
             rt,
             "\u{E701}",
             &ctx.fmt_set_preview_icon,
             theme.text_secondary,
-            D2D_RECT_F { left: tray_left, top: tb_top, right: tray_left + 14.0, bottom: r.bottom },
+            D2D_RECT_F { left: tray_left, top: tb_top, right: tray_left + 13.0, bottom: r.bottom },
         );
         draw_simple_text(
             rt,
             "\u{E767}",
             &ctx.fmt_set_preview_icon,
             theme.text_secondary,
-            D2D_RECT_F { left: tray_left + 14.0, top: tb_top, right: tray_left + 28.0, bottom: r.bottom },
+            D2D_RECT_F { left: tray_left + 13.0, top: tb_top, right: tray_left + 26.0, bottom: r.bottom },
         );
         draw_simple_text(
             rt,
-            "14:48",
+            "18:53",
             &ctx.fmt_set_preview_tray,
             theme.text_primary,
-            D2D_RECT_F { left: tray_left + 28.0, top: tb_top, right: tray_r, bottom: r.bottom },
+            D2D_RECT_F { left: tray_left + 26.0, top: tb_top, right: tray_r, bottom: r.bottom },
         );
 
-        // 5. High-fidelity miniature Nuggetly widget (never overlaps dock or tray)
-        let left_avail = (dock_left - (r.left + 8.0) - 8.0).max(96.0);
-        let right_avail = (tray_left - dock_right - 12.0).max(96.0);
-        let side_avail = left_avail.min(right_avail);
-        let desired_w = lerp(128.0, 174.0, win.preview_lyrics_t);
-        let widget_w = desired_w.min(side_avail);
-        let left_x = r.left + 8.0;
-        let right_x = (tray_left - 8.0 - widget_w).max(dock_right + 8.0);
-        let wx = lerp(left_x, right_x, win.preview_pos_x);
-        let wr = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                left: wx,
-                top: mid_y - 15.0,
-                right: wx + widget_w,
-                bottom: mid_y + 15.0,
-            },
-            radiusX: 5.0,
-            radiusY: 5.0,
-        };
-        let w_bg = if theme.is_light {
-            Rgba(1.0, 1.0, 1.0, 0.82)
-        } else {
-            Rgba(1.0, 1.0, 1.0, 0.095)
-        };
-        if let Ok(wb) = solid_brush(rt, w_bg) {
-            rt.FillRoundedRectangle(&wr, &wb);
-        }
-        let w_bd = if theme.is_light {
-            Rgba(0.0, 0.0, 0.0, 0.09)
-        } else {
-            Rgba(1.0, 1.0, 1.0, 0.14)
-        };
-        if let Ok(wbd) = solid_brush(rt, w_bd) {
-            rt.DrawRoundedRectangle(&wr, &wbd, 1.0, None);
+        // 8. Faithful Real Nuggetly Taskbar Widget (borderless at rest, NO fake box/eq bars)
+        // Always showcases W.D.Y.W.F.M? · The Neighbourhood / What do you want from me?
+        let cover_sz = 26.0;
+        let cover_cx = wx + 5.0 + cover_sz * 0.5;
+        if let Some(bmp) = win.preview_cover_bmp.as_ref() {
+            draw_app_icon_bmp(rt, Some(bmp), cover_cx, mid_y, cover_sz);
         }
 
-        // Stylized 22x22 rounded album cover art tile with rich gradient + vinyl sheen
-        let art_r = D2D_RECT_F {
-            left: wx + 4.5,
-            top: mid_y - 11.0,
-            right: wx + 26.5,
-            bottom: mid_y + 11.0,
-        };
-        let art_rr = D2D1_ROUNDED_RECT { rect: art_r, radiusX: 4.0, radiusY: 4.0 };
-        if let Ok(ag) = vertical_gradient_brush(
-            rt,
-            art_r.top,
-            art_r.bottom,
-            Rgba(0.478, 0.067, 0.169, 1.0), // #7A112B
-            Rgba(0.882, 0.176, 0.294, 1.0), // #E12D4B
-        ) {
-            rt.FillRoundedRectangle(&art_rr, &ag);
-        }
-        if let Ok(ag2) = radial_glow_brush(
-            rt,
-            art_r.left + 6.0,
-            art_r.top + 6.0,
-            14.0,
-            14.0,
-            Rgba(0.96, 0.74, 0.34, 0.38),
-            Rgba(0.96, 0.74, 0.34, 0.0),
-        ) {
-            rt.FillRoundedRectangle(&art_rr, &ag2);
-        }
-        draw_simple_text(
-            rt,
-            "\u{E8D6}",
-            &ctx.fmt_set_preview_icon,
-            Rgba(1.0, 1.0, 1.0, 0.94),
-            art_r,
-        );
+        let txt_left = wx + 5.0 + cover_sz + 7.0;
+        let txt_right = wx + widget_w - 29.0;
+        let txt_w = (txt_right - txt_left).max(24.0);
+        let lyrics_on = win.preview_lyrics_t > 0.35;
 
-        // Two-line crisp non-clipping text
-        let title_txt = if p.track_active && !p.track_title.trim().is_empty() {
-            p.track_title
+        // Line 1: Two-tone typography matching real widget ("W.D.Y.W.F.M? · The Neighbourhood")
+        let title_main = "W.D.Y.W.F.M?";
+        let line1_full = if lyrics_on {
+            "W.D.Y.W.F.M? · The Neighbourhood"
         } else {
-            "Daddy Issues"
+            title_main
         };
-        let sub_txt = if win.preview_lyrics_t > 0.35 {
-            "♪  I'm leaving tonight"
-        } else if p.track_active && !p.track_artist.trim().is_empty() {
-            p.track_artist
+        let line1_w: Vec<u16> = line1_full.encode_utf16().collect();
+        if let Ok(layout) = ctx.dwrite_factory.CreateTextLayout(
+            &line1_w,
+            &ctx.fmt_set_preview_title,
+            txt_w,
+            15.0,
+        ) {
+            let main_len = title_main.encode_utf16().count() as u32;
+            let _ = layout.SetFontWeight(
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_RANGE { startPosition: 0, length: main_len },
+            );
+            let total_len = line1_w.len() as u32;
+            if total_len > main_len {
+                let sec_range = DWRITE_TEXT_RANGE {
+                    startPosition: main_len,
+                    length: total_len - main_len,
+                };
+                if let Ok(sec_brush) = solid_brush(
+                    rt,
+                    Rgba(theme.ink_primary, theme.ink_primary, theme.ink_primary, 0.58),
+                ) {
+                    let _ = layout.SetDrawingEffect(&sec_brush, sec_range);
+                }
+            }
+            if let Ok(pri_brush) = solid_brush(rt, theme.text_primary) {
+                rt.DrawTextLayout(
+                    D2D_POINT_2F { x: txt_left, y: mid_y - 13.5 },
+                    &layout,
+                    &pri_brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                );
+            }
+        }
+
+        // Line 2: Real crisp lyric line (when lyrics ON) or artist name (when compact)
+        let sub_txt = if lyrics_on {
+            "What do you want from me?"
         } else {
             "The Neighbourhood"
         };
-        let txt_left = wx + 32.0;
-        let txt_right = wx + widget_w - 32.0;
-        draw_simple_text(
-            rt,
-            title_txt,
-            &ctx.fmt_set_preview_title,
-            theme.text_primary,
-            D2D_RECT_F {
-                left: txt_left,
-                top: mid_y - 13.0,
-                right: txt_right,
-                bottom: mid_y + 1.0,
-            },
-        );
+        let sub_col = if lyrics_on {
+            Rgba(theme.ink_primary, theme.ink_primary, theme.ink_primary, 0.90)
+        } else {
+            Rgba(theme.ink_primary, theme.ink_primary, theme.ink_primary, 0.62)
+        };
         draw_simple_text(
             rt,
             sub_txt,
             &ctx.fmt_set_preview_sub,
-            if win.preview_lyrics_t > 0.35 {
-                Rgba(theme.accent.0, theme.accent.1, theme.accent.2, 0.96)
-            } else {
-                theme.text_secondary
-            },
+            sub_col,
             D2D_RECT_F {
                 left: txt_left,
                 top: mid_y - 0.5,
                 right: txt_right,
-                bottom: mid_y + 13.0,
+                bottom: mid_y + 13.5,
             },
         );
 
-        // Razor-sharp mini Play/Pause and Next glyphs
+        // Clean outline Pause and Next glyphs matching real taskbar widget
         draw_simple_text(
             rt,
             "\u{E769}",
             &ctx.fmt_set_preview_icon,
-            theme.text_primary,
+            Rgba(theme.ink_primary, theme.ink_primary, theme.ink_primary, 0.88),
             D2D_RECT_F {
-                left: wx + widget_w - 30.0,
+                left: wx + widget_w - 27.0,
                 top: mid_y - 12.0,
-                right: wx + widget_w - 16.0,
+                right: wx + widget_w - 13.5,
                 bottom: mid_y + 12.0,
             },
         );
@@ -2359,11 +2390,11 @@ fn draw_taskbar_preview(
             rt,
             "\u{E893}",
             &ctx.fmt_set_preview_icon,
-            theme.text_secondary,
+            Rgba(theme.ink_primary, theme.ink_primary, theme.ink_primary, 0.72),
             D2D_RECT_F {
-                left: wx + widget_w - 17.0,
+                left: wx + widget_w - 13.5,
                 top: mid_y - 12.0,
-                right: wx + widget_w - 3.0,
+                right: wx + widget_w,
                 bottom: mid_y + 12.0,
             },
         );
