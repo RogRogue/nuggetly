@@ -1620,12 +1620,21 @@ unsafe extern "system" fn settings_wndproc(
                 app.redraw_settings();
                 Some(LRESULT(0))
             }
+            WM_SHOWWINDOW => {
+                if wparam.0 != 0 {
+                    app.settings_win.apply_backdrop(app.is_light_theme);
+                }
+                None
+            }
             WM_SIZE => {
                 let w = (lparam.0 & 0xFFFF) as i32;
                 let h = ((lparam.0 >> 16) & 0xFFFF) as i32;
                 if w > 0 && h > 0 {
                     let dpi = GetDpiForWindow(hwnd) as f32;
                     app.settings_win.resize(&app.ctx, w, h, dpi);
+                    if wparam.0 == 0 || wparam.0 == 2 {
+                        app.settings_win.apply_backdrop(app.is_light_theme);
+                    }
                     if app.render_settings(None) {
                         app.set_anim_timer(true);
                     }

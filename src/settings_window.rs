@@ -1,4 +1,4 @@
-use crate::flyout::{enable_blur_behind, get_taskbar_dpi};
+use crate::flyout::{enable_acrylic_blur_behind, get_taskbar_dpi};
 use crate::i18n;
 use crate::icon::{create_app_hicon, create_d2d_app_icon};
 use crate::renderer::{
@@ -223,7 +223,7 @@ impl Theme {
                 text_primary: Rgba(1.0, 0.96, 0.97, 0.96),
                 text_secondary: Rgba(1.0, 0.87, 0.90, 0.76),
                 text_tertiary: Rgba(1.0, 0.80, 0.85, 0.54),
-                window_veil: Rgba(0.14, 0.025, 0.06, 0.42),
+                window_veil: Rgba(0.14, 0.02, 0.055, 0.20),
                 card_bg: Rgba(1.0, 0.88, 0.91, 0.072),
                 card_bg_hover: Rgba(1.0, 0.88, 0.91, 0.115),
                 card_bg_press: Rgba(1.0, 0.85, 0.89, 0.045),
@@ -364,8 +364,8 @@ impl SettingsWindow {
             };
             let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
 
-            // True translucent frosted glass blur (ACCENT_ENABLE_BLURBEHIND)
-            enable_blur_behind(hwnd);
+            // Edge-padded translucent Ruby Velvet Acrylic blur (zero unblurred corners, custom tint)
+            enable_acrylic_blur_behind(hwnd, 0x2A_0F0420);
 
             let _ = SetWindowPos(
                 hwnd,
@@ -458,6 +458,12 @@ impl SettingsWindow {
             || self.press_vals.values().any(|&v| v > 0.004 && v < 0.996)
     }
 
+    pub fn apply_backdrop(&self, is_light: bool) {
+        // AABBGGRR (non-zero alpha required for ACCENT_ENABLE_ACRYLICBLURBEHIND activation)
+        let tint: u32 = if is_light { 0x48_F5ECF2 } else { 0x2A_0F0420 };
+        enable_acrylic_blur_behind(self.hwnd, tint);
+    }
+
     pub fn set_light_theme(&self, is_light: bool) {
         let dark: i32 = if is_light { 0 } else { 1 };
         unsafe {
@@ -468,6 +474,7 @@ impl SettingsWindow {
                 std::mem::size_of::<i32>() as u32,
             );
         }
+        self.apply_backdrop(is_light);
     }
 
     pub fn set_active(&mut self, active: bool) {
@@ -1433,19 +1440,19 @@ fn draw_settings(
         // Clear to transparent so Windows 11 DWM Mica shows behind the veil.
         rt.Clear(Some(&Rgba(0.0, 0.0, 0.0, 0.0).to_d2d()));
 
-        // Sheer translucent Ruby Velvet glass tint over live frosted blur-behind
+        // Sheer translucent Ruby Velvet tint over edge-padded Acrylic blur-behind
         let full_r = D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h };
         let (base_top, base_bot, ruby_glow) = if theme.is_light {
             (
-                Rgba(0.995, 0.960, 0.968, 0.58),
-                Rgba(0.992, 0.915, 0.935, 0.50),
-                Rgba(0.882, 0.176, 0.294, 0.10),
+                Rgba(0.995, 0.955, 0.965, 0.38),
+                Rgba(0.990, 0.910, 0.932, 0.30),
+                Rgba(0.882, 0.176, 0.294, 0.08),
             )
         } else {
             (
-                Rgba(0.110, 0.020, 0.050, 0.44),
-                Rgba(0.290, 0.038, 0.105, 0.34),
-                Rgba(0.882, 0.176, 0.294, 0.15),
+                Rgba(0.110, 0.018, 0.048, 0.34),
+                Rgba(0.285, 0.035, 0.100, 0.24),
+                Rgba(0.882, 0.176, 0.294, 0.14),
             )
         };
         if let Ok(bg) = vertical_gradient_brush(rt, 0.0, h, base_top, base_bot) {
