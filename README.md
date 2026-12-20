@@ -4,13 +4,13 @@
 
 # Nuggetly
 
-A small Windows 11 taskbar media player with live synced lyrics.
+A lightweight Windows 11 taskbar media player with live synced lyrics.
 
 [![Windows 11](https://img.shields.io/badge/Windows-11%20(64--bit)-0078D4?style=flat-square&logo=windows11&logoColor=white)](https://github.com/RogRogue/nuggetly/releases/latest)
 [![Release](https://img.shields.io/github/v/release/RogRogue/nuggetly?style=flat-square&color=E12D4B)](https://github.com/RogRogue/nuggetly/releases/latest)
 [![Size](https://img.shields.io/badge/Portable-~1%20MB-7A112B?style=flat-square)](https://github.com/RogRogue/nuggetly/releases/latest)
 
-**[Download](https://github.com/RogRogue/nuggetly/releases/latest)** · [Features](#features) · [Install](#install) · [Controls](#controls) · [FAQ](#faq)
+**[Download](https://github.com/RogRogue/nuggetly/releases/latest)** · [Features](#features) · [Install](#install) · [FAQ](#faq)
 
 <br />
 
@@ -55,22 +55,6 @@ Requires Windows 11 (64-bit) and Spotify or another media app supported by Windo
 Click the tray icon anytime to open Settings, or right-click it for quick toggles and updates.
 
 > Windows SmartScreen may appear the first time because the file is unsigned. Click **More info**, then **Run anyway**.
-
----
-
-## Controls
-
-| Action | What it does |
-| --- | --- |
-| Click cover or title | Open or close the pop-up player |
-| Click previous / play / next | Control playback (optional, can be hidden) |
-| Middle-click the bar | Play or pause |
-| Scroll on the bar or pop-up | Adjust Spotify volume |
-| Click album art in the pop-up | Bring Spotify to the front |
-| Click the progress bar | Jump to that time |
-| Right-click the bar or tray icon | Open the quick menu |
-| Click the tray icon | Open Settings |
-| Double-click the tray icon | Focus Spotify |
 
 ---
 
