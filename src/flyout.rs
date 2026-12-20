@@ -20,8 +20,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-pub const FLYOUT_WIDTH_DIP: f32 = 344.0;
+pub const FLYOUT_WIDTH_DIP: f32 = 364.0;
 pub const FLYOUT_HEIGHT_DIP: f32 = 182.0;
+pub const FLYOUT_HEIGHT_LYRICS_DIP: f32 = 318.0;
 
 #[repr(C)]
 struct AccentPolicy {
@@ -47,10 +48,12 @@ pub struct FlyoutWindow {
     pub hwnd: HWND,
     pub surface: LayeredSurface,
     pub scale: f32,
+    pub height_dip: f32,
     pub screen_x: i32,
     pub screen_y: i32,
     pub visible: bool,
     pub open_anim_start: Option<Instant>,
+    pub lyric_anim: Option<(Instant, f32)>,
     pub last_deactivated: Option<Instant>,
     pub hover_progress: bool,
     pub hover_cover: bool,
@@ -123,10 +126,12 @@ impl FlyoutWindow {
                 hwnd,
                 surface,
                 scale,
+                height_dip: FLYOUT_HEIGHT_DIP,
                 screen_x: 0,
                 screen_y: 0,
                 visible: false,
                 open_anim_start: None,
+                lyric_anim: None,
                 last_deactivated: None,
                 hover_progress: false,
                 hover_cover: false,
@@ -142,7 +147,25 @@ impl FlyoutWindow {
         }
     }
 
-    pub fn update_position(&mut self, ctx: &RenderContext, cover_bytes: Option<&[u8]>) {
+    pub fn set_light_theme(&self, is_light: bool) {
+        let dark: i32 = if is_light { 0 } else { 1 };
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                self.hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &dark as *const i32 as *const _,
+                std::mem::size_of::<i32>() as u32,
+            );
+        }
+    }
+
+    pub fn update_position(
+        &mut self,
+        ctx: &RenderContext,
+        cover_bytes: Option<&[u8]>,
+        anchor_client_x: i32,
+        has_lyrics_strip: bool,
+    ) {
         let tray = unsafe { FindWindowW(PCWSTR(to_wide_null("Shell_TrayWnd").as_ptr()), PCWSTR::null()) }
             .unwrap_or_default();
         if tray.0.is_null() {
@@ -155,8 +178,13 @@ impl FlyoutWindow {
         let dpi = unsafe { GetDpiForWindow(tray) } as f32;
         let dpi = if dpi > 0.0 { dpi } else { 96.0 };
         let scale = dpi / 96.0;
+        self.height_dip = if has_lyrics_strip {
+            FLYOUT_HEIGHT_LYRICS_DIP
+        } else {
+            FLYOUT_HEIGHT_DIP
+        };
         let w_px = (FLYOUT_WIDTH_DIP * scale).round() as i32;
-        let h_px = (FLYOUT_HEIGHT_DIP * scale).round() as i32;
+        let h_px = (self.height_dip * scale).round() as i32;
 
         if (scale - self.scale).abs() > 0.01 || self.surface.width != w_px || self.surface.height != h_px {
             if let Ok(mut new_surface) = LayeredSurface::new(ctx, w_px, h_px, dpi) {
@@ -166,12 +194,22 @@ impl FlyoutWindow {
             }
         }
 
-        self.screen_x = rect.left + (12.0 * scale).round() as i32;
+        let pad = (8.0 * scale).round() as i32;
+        let desired_x = rect.left + anchor_client_x;
+        let max_x = (rect.right - w_px - pad).max(rect.left + pad);
+        self.screen_x = desired_x.clamp(rect.left + pad, max_x);
         self.screen_y = rect.top - h_px - (10.0 * scale).round() as i32;
     }
 
-    pub fn show(&mut self, ctx: &RenderContext, cover_bytes: Option<&[u8]>, animate: bool) {
-        self.update_position(ctx, cover_bytes);
+    pub fn show(
+        &mut self,
+        ctx: &RenderContext,
+        cover_bytes: Option<&[u8]>,
+        anchor_client_x: i32,
+        has_lyrics_strip: bool,
+        animate: bool,
+    ) {
+        self.update_position(ctx, cover_bytes, anchor_client_x, has_lyrics_strip);
         enable_blur_behind(self.hwnd);
         self.visible = true;
         self.open_anim_start = if animate { Some(Instant::now()) } else { None };
@@ -184,6 +222,7 @@ impl FlyoutWindow {
     pub fn hide(&mut self) {
         self.visible = false;
         self.open_anim_start = None;
+        self.lyric_anim = None;
         self.hover_progress = false;
         self.hover_cover = false;
         self.hover_prev = false;
@@ -217,17 +256,34 @@ impl FlyoutWindow {
         is_playing: bool,
         pos_ms: i64,
         dur_ms: i64,
+        is_light: bool,
+        accent_rgb: Option<(f32, f32, f32)>,
+        flyout_lyrics: Option<[&str; 5]>,
     ) -> bool {
         if !self.visible {
             return false;
         }
+
+        let mut lyric_anim_active = false;
+        let lyric_transition = if let Some((start, dir)) = self.lyric_anim {
+            let t = (start.elapsed().as_secs_f32() / 0.30).clamp(0.0, 1.0);
+            if t < 1.0 {
+                lyric_anim_active = true;
+                Some((t, dir))
+            } else {
+                self.lyric_anim = None;
+                None
+            }
+        } else {
+            None
+        };
 
         let mut anim = draw_flyout(
             ctx,
             &self.surface,
             FlyoutDrawParams {
                 width_dip: FLYOUT_WIDTH_DIP,
-                height_dip: FLYOUT_HEIGHT_DIP,
+                height_dip: self.height_dip,
                 title,
                 artist,
                 album,
@@ -242,8 +298,13 @@ impl FlyoutWindow {
                 hover_next: self.hover_next,
                 press_next: self.press_next,
                 title_marquee: &mut self.title_marquee,
+                is_light,
+                accent_rgb,
+                flyout_lyrics,
+                lyric_transition,
             },
         );
+        anim |= lyric_anim_active;
 
         let mut y_offset = 0i32;
         let mut alpha = 255u8;

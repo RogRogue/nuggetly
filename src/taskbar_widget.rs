@@ -2,6 +2,7 @@ use crate::renderer::{
     draw_taskbar_widget, point_in_rect, taskbar_next_rect, taskbar_play_rect, LayeredSurface,
     MarqueeState, RenderContext, TaskbarDrawParams,
 };
+use crate::settings::{self, WidgetPosition};
 use crate::state::to_wide_null;
 use std::time::Instant;
 use windows::core::PCWSTR;
@@ -9,10 +10,10 @@ use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, FindWindowW, GetParent, GetWindow, GetWindowRect, IsWindow,
-    IsWindowVisible, LoadCursorW, RegisterClassW, RegisterWindowMessageW, SetParent, SetWindowPos,
-    ShowWindow, GW_HWNDPREV, HWND_TOP, IDC_HAND, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SW_HIDE, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED,
+    CreateWindowExW, DestroyWindow, FindWindowExW, FindWindowW, GetParent, GetWindow,
+    GetWindowRect, IsWindow, IsWindowVisible, LoadCursorW, RegisterClassW, RegisterWindowMessageW,
+    SetParent, SetWindowPos, ShowWindow, GW_HWNDPREV, HWND_TOP, IDC_HAND, SWP_ASYNCWINDOWPOS,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
@@ -28,6 +29,8 @@ pub struct TaskbarWidget {
     pub surface: LayeredSurface,
     pub scale: f32,
     pub width_dip: f32,
+    pub position: WidgetPosition,
+    pub volume_hud: Option<(u32, Instant)>,
     pub client_x: i32,
     pub client_y: i32,
     pub visible: bool,
@@ -121,6 +124,8 @@ impl TaskbarWidget {
                 surface,
                 scale,
                 width_dip: COMPACT_WIDTH_DIP,
+                position: settings::get_widget_position(),
+                volume_hud: None,
                 client_x: 0,
                 client_y: 0,
                 visible: false,
@@ -203,7 +208,30 @@ impl TaskbarWidget {
 
             let w_px = self.surface.width;
             let h_px = self.surface.height;
-            let left_px = (LEFT_MARGIN_DIP * self.scale).round() as i32;
+            let tray_w = tray_rect.right - tray_rect.left;
+            let left_px = match self.position {
+                WidgetPosition::Left => (LEFT_MARGIN_DIP * self.scale).round() as i32,
+                WidgetPosition::Right => {
+                    let notify = FindWindowExW(
+                        self.tray_hwnd,
+                        HWND::default(),
+                        PCWSTR(to_wide_null("TrayNotifyWnd").as_ptr()),
+                        PCWSTR::null(),
+                    )
+                    .unwrap_or_default();
+                    let mut nrect = RECT::default();
+                    let gap = (10.0 * self.scale).round() as i32;
+                    let anchor_right = if !notify.0.is_null()
+                        && GetWindowRect(notify, &mut nrect).is_ok()
+                        && nrect.left > tray_rect.left
+                    {
+                        nrect.left - tray_rect.left
+                    } else {
+                        (tray_w - (240.0 * self.scale).round() as i32).max(w_px + gap)
+                    };
+                    (anchor_right - w_px - gap).max((LEFT_MARGIN_DIP * self.scale).round() as i32)
+                }
+            };
             let top_px = ((tray_h - h_px) / 2).max(0);
             self.client_x = left_px;
             self.client_y = top_px;
@@ -296,12 +324,31 @@ impl TaskbarWidget {
         bottom_is_instrumental: bool,
         is_playing: bool,
         timed_lyric_ms: Option<i64>,
+        is_light: bool,
+        accent_rgb: Option<(f32, f32, f32)>,
     ) -> bool {
         if !self.visible {
             return false;
         }
 
         let mut needs_anim = false;
+
+        // Volume HUD fade lifecycle: hold 1.0s, fade out over 0.25s, then clear
+        let volume_hud = if let Some((pct, at)) = self.volume_hud {
+            let e = at.elapsed().as_secs_f32();
+            if e < 1.0 {
+                needs_anim = true;
+                Some((pct, 1.0))
+            } else if e < 1.25 {
+                needs_anim = true;
+                Some((pct, 1.0 - (e - 1.0) / 0.25))
+            } else {
+                self.volume_hud = None;
+                None
+            }
+        } else {
+            None
+        };
 
         // Smooth hover capsule fade (120ms in, 160ms out)
         if let Some(start) = self.hover_anim_start {
@@ -369,6 +416,9 @@ impl TaskbarWidget {
                 top_marquee: &mut self.top_marquee,
                 bottom_marquee: &mut self.bottom_marquee,
                 timed_lyric_ms,
+                is_light,
+                accent_rgb,
+                volume_hud,
             },
         );
 

@@ -1,16 +1,17 @@
-use crate::settings;
+use crate::i18n;
+use crate::settings::{self, WidgetPosition};
 use crate::state::{to_wide_null, WM_TRAY_ICON};
-use windows::core::PCWSTR;
+use windows::core::{PCSTR, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-    DestroyWindow, GetCursorPos, LoadIconW, PostMessageW, RegisterClassW, RegisterWindowMessageW,
-    SetForegroundWindow, TrackPopupMenuEx, CreateIconFromResourceEx, HICON, HWND_MESSAGE,
-    IDI_APPLICATION, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, TPM_NONOTIFY,
+    AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+    DestroyIcon, DestroyMenu, DestroyWindow, GetCursorPos, LoadIconW, PostMessageW, RegisterClassW,
+    RegisterWindowMessageW, SetForegroundWindow, TrackPopupMenuEx, HICON, HWND_MESSAGE,
+    IDI_APPLICATION, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, TPM_NONOTIFY,
     TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CONTEXTMENU,
     WM_LBUTTONDBLCLK, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
 };
@@ -20,6 +21,8 @@ pub const CMD_STARTUP: u32 = 2;
 pub const CMD_OPEN_SPOTIFY: u32 = 3;
 pub const CMD_REFRESH: u32 = 4;
 pub const CMD_EXIT: u32 = 5;
+pub const CMD_POS_LEFT: u32 = 6;
+pub const CMD_POS_RIGHT: u32 = 7;
 
 pub struct TrayIcon {
     pub hwnd: HWND,
@@ -32,7 +35,7 @@ pub struct TrayIcon {
 impl TrayIcon {
     pub fn new(wndproc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> windows::Win32::Foundation::LRESULT) -> windows::core::Result<Self> {
         unsafe {
-            let hinst = GetModuleHandleW(None)?;
+            let hinst = windows::Win32::System::LibraryLoader::GetModuleHandleW(None)?;
             let class_name = to_wide_null("SpotifyTaskbarWidgetRsTray");
             let wc = WNDCLASSW {
                 lpfnWndProc: Some(wndproc),
@@ -116,11 +119,33 @@ impl Drop for TrayIcon {
     }
 }
 
+pub fn enable_dark_menus() {
+    unsafe {
+        let uxtheme = to_wide_null("uxtheme.dll");
+        let Ok(hmod) = LoadLibraryW(PCWSTR(uxtheme.as_ptr())) else {
+            return;
+        };
+        // Ordinal 135: SetPreferredAppMode(ForceDark = 2)
+        if let Some(proc_fn) = GetProcAddress(hmod, PCSTR(135usize as *const u8)) {
+            let set_preferred_app_mode: unsafe extern "system" fn(i32) -> i32 =
+                std::mem::transmute(proc_fn);
+            let _ = set_preferred_app_mode(2);
+        }
+        // Ordinal 136: FlushMenuThemes()
+        if let Some(proc_fn) = GetProcAddress(hmod, PCSTR(136usize as *const u8)) {
+            let flush_menu_themes: unsafe extern "system" fn() = std::mem::transmute(proc_fn);
+            flush_menu_themes();
+        }
+    }
+}
+
 pub fn show_context_menu(owner_hwnd: HWND) -> u32 {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
             return 0;
         };
+        let s = i18n::strings();
+        let pos = settings::get_widget_position();
 
         let lyrics_flags = MF_STRING
             | if settings::get_show_lyrics() {
@@ -135,12 +160,71 @@ pub fn show_context_menu(owner_hwnd: HWND) -> u32 {
                 MF_UNCHECKED
             };
 
-        let _ = AppendMenuW(menu, lyrics_flags, CMD_LYRICS as usize, PCWSTR(to_wide_null("Şarkı sözlerini göster").as_ptr()));
-        let _ = AppendMenuW(menu, startup_flags, CMD_STARTUP as usize, PCWSTR(to_wide_null("Windows ile başlat").as_ptr()));
-        let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_SPOTIFY as usize, PCWSTR(to_wide_null("Spotify'ı aç").as_ptr()));
-        let _ = AppendMenuW(menu, MF_STRING, CMD_REFRESH as usize, PCWSTR(to_wide_null("Konumu yenile").as_ptr()));
+        let _ = AppendMenuW(
+            menu,
+            lyrics_flags,
+            CMD_LYRICS as usize,
+            PCWSTR(to_wide_null(s.show_lyrics).as_ptr()),
+        );
+
+        if let Ok(pos_menu) = CreatePopupMenu() {
+            let left_flags = MF_STRING
+                | if pos == WidgetPosition::Left {
+                    MF_CHECKED
+                } else {
+                    MF_UNCHECKED
+                };
+            let right_flags = MF_STRING
+                | if pos == WidgetPosition::Right {
+                    MF_CHECKED
+                } else {
+                    MF_UNCHECKED
+                };
+            let _ = AppendMenuW(
+                pos_menu,
+                left_flags,
+                CMD_POS_LEFT as usize,
+                PCWSTR(to_wide_null(s.pos_left).as_ptr()),
+            );
+            let _ = AppendMenuW(
+                pos_menu,
+                right_flags,
+                CMD_POS_RIGHT as usize,
+                PCWSTR(to_wide_null(s.pos_right).as_ptr()),
+            );
+            let _ = AppendMenuW(
+                menu,
+                MF_POPUP,
+                pos_menu.0 as usize,
+                PCWSTR(to_wide_null(s.position).as_ptr()),
+            );
+        }
+
+        let _ = AppendMenuW(
+            menu,
+            startup_flags,
+            CMD_STARTUP as usize,
+            PCWSTR(to_wide_null(s.start_with_windows).as_ptr()),
+        );
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_OPEN_SPOTIFY as usize,
+            PCWSTR(to_wide_null(s.open_spotify).as_ptr()),
+        );
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_REFRESH as usize,
+            PCWSTR(to_wide_null(s.refresh_position).as_ptr()),
+        );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT as usize, PCWSTR(to_wide_null("Çıkış").as_ptr()));
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_EXIT as usize,
+            PCWSTR(to_wide_null(s.exit).as_ptr()),
+        );
 
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);

@@ -8,8 +8,105 @@ use windows::Win32::System::Registry::{
 
 const SETTINGS_KEY: &str = "Software\\SpotifyTaskbarWidget";
 const SHOW_LYRICS_VALUE: &str = "ShowLyrics";
+const POSITION_VALUE: &str = "Position";
+const PERSONALIZE_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+const SYSTEM_LIGHT_THEME_VALUE: &str = "SystemUsesLightTheme";
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_VALUE: &str = "SpotifyTaskbarWidget";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WidgetPosition {
+    Left,
+    Right,
+}
+
+pub fn get_widget_position() -> WidgetPosition {
+    unsafe {
+        let mut hkey = HKEY::default();
+        let subkey = to_wide_null(SETTINGS_KEY);
+        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(subkey.as_ptr()), 0, KEY_READ, &mut hkey).is_err()
+        {
+            return WidgetPosition::Left;
+        }
+        let name = to_wide_null(POSITION_VALUE);
+        let mut val: u32 = 0;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let mut kind = REG_VALUE_TYPE::default();
+        let ok = RegQueryValueExW(
+            hkey,
+            PCWSTR(name.as_ptr()),
+            None,
+            Some(&mut kind),
+            Some(&mut val as *mut u32 as *mut u8),
+            Some(&mut size),
+        )
+        .is_ok();
+        let _ = RegCloseKey(hkey);
+
+        if ok && kind == REG_DWORD && val == 1 {
+            WidgetPosition::Right
+        } else {
+            WidgetPosition::Left
+        }
+    }
+}
+
+pub fn set_widget_position(pos: WidgetPosition) {
+    unsafe {
+        let mut hkey = HKEY::default();
+        let subkey = to_wide_null(SETTINGS_KEY);
+        if RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            0,
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut hkey,
+            None,
+        )
+        .is_err()
+        {
+            return;
+        }
+        let name = to_wide_null(POSITION_VALUE);
+        let val: u32 = match pos {
+            WidgetPosition::Left => 0,
+            WidgetPosition::Right => 1,
+        };
+        let bytes = val.to_le_bytes();
+        let _ = RegSetValueExW(hkey, PCWSTR(name.as_ptr()), 0, REG_DWORD, Some(&bytes));
+        let _ = RegCloseKey(hkey);
+    }
+}
+
+pub fn is_system_light_theme() -> bool {
+    unsafe {
+        let mut hkey = HKEY::default();
+        let subkey = to_wide_null(PERSONALIZE_KEY);
+        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(subkey.as_ptr()), 0, KEY_READ, &mut hkey).is_err()
+        {
+            return false;
+        }
+        let name = to_wide_null(SYSTEM_LIGHT_THEME_VALUE);
+        let mut val: u32 = 0;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let mut kind = REG_VALUE_TYPE::default();
+        let ok = RegQueryValueExW(
+            hkey,
+            PCWSTR(name.as_ptr()),
+            None,
+            Some(&mut kind),
+            Some(&mut val as *mut u32 as *mut u8),
+            Some(&mut size),
+        )
+        .is_ok();
+        let _ = RegCloseKey(hkey);
+
+        ok && kind == REG_DWORD && val != 0
+    }
+}
 
 pub fn get_show_lyrics() -> bool {
     unsafe {

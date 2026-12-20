@@ -1,6 +1,8 @@
 #![windows_subsystem = "windows"]
 
+mod audio;
 mod flyout;
+mod i18n;
 mod lyrics;
 mod renderer;
 mod settings;
@@ -22,9 +24,10 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use std::time::Instant;
 use taskbar_widget::{TaskbarWidget, COMPACT_WIDTH_DIP, EXPANDED_WIDTH_DIP, WIDGET_HEIGHT_DIP};
+use settings::WidgetPosition;
 use tray::{
     default_wndproc, show_context_menu, TrayIcon, CMD_EXIT, CMD_LYRICS, CMD_OPEN_SPOTIFY,
-    CMD_REFRESH, CMD_STARTUP,
+    CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REFRESH, CMD_STARTUP,
 };
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -41,8 +44,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostQuitMessage, SetCursor, SetTimer, TranslateMessage, HTCLIENT, IDC_ARROW, IDC_HAND,
     MA_NOACTIVATE, MSG, WA_INACTIVE, WM_ACTIVATE, WM_DPICHANGED, WM_DPICHANGED_AFTERPARENT,
     WM_GETOBJECT, WM_IME_NOTIFY, WM_IME_SETCONTEXT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_RBUTTONUP, WM_SETCURSOR, WM_SHOWWINDOW,
-    WM_TIMER, WM_WINDOWPOSCHANGING,
+    WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_TIMER, WM_WINDOWPOSCHANGING,
 };
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -82,6 +85,8 @@ struct AppState {
     progress_timer_on: bool,
     widget_tracking_mouse: bool,
     flyout_tracking_mouse: bool,
+    is_light_theme: bool,
+    accent_rgb: Option<(f32, f32, f32)>,
 }
 
 thread_local! {
@@ -114,7 +119,8 @@ impl AppState {
         self.anim_timer_on = enable;
         unsafe {
             if enable {
-                let _ = SetTimer(self.widget.hwnd, TIMER_ANIM, 16, None);
+                // 10ms hits every 15.6ms Windows tick (~64fps); 16ms rounds up to 31.25ms (~32fps)
+                let _ = SetTimer(self.widget.hwnd, TIMER_ANIM, 10, None);
             } else {
                 let _ = KillTimer(self.widget.hwnd, TIMER_ANIM);
             }
@@ -161,6 +167,7 @@ impl AppState {
             let bytes = self.track.thumbnail_bytes.as_ref().map(|a| a.as_slice());
             self.widget.surface.set_cover(&self.ctx, bytes, 64);
             self.flyout.surface.set_cover(&self.ctx, bytes, 192);
+            self.accent_rgb = bytes.and_then(|b| self.ctx.extract_accent_color(b));
         }
     }
 
@@ -186,7 +193,8 @@ impl AppState {
             return false;
         }
 
-        let is_first = self.last_lyric_index == -2;
+        let prev_idx = self.last_lyric_index;
+        let is_first = prev_idx == -2;
         self.last_lyric_index = active_idx;
 
         let cur_text = if active_idx >= 0 {
@@ -218,6 +226,10 @@ impl AppState {
 
         if animate && !is_first {
             self.widget.slide_anim_start = Some(Instant::now());
+            if self.flyout.visible {
+                let dir = if active_idx >= prev_idx { 1.0 } else { -1.0 };
+                self.flyout.lyric_anim = Some((Instant::now(), dir));
+            }
         }
         true
     }
@@ -238,11 +250,17 @@ impl AppState {
     }
 
     fn render_all(&mut self) {
+        self.render_inner(true);
+    }
+
+    fn render_inner(&mut self, sync_layout: bool) {
         let mut need_anim = false;
         if self.widget.visible {
-            let cover_bytes = self.track.thumbnail_bytes.as_ref().map(|a| a.as_slice());
-            self.widget
-                .sync_parent_and_position(&self.ctx, self.track.is_active, cover_bytes);
+            if sync_layout {
+                let cover_bytes = self.track.thumbnail_bytes.as_ref().map(|a| a.as_slice());
+                self.widget
+                    .sync_parent_and_position(&self.ctx, self.track.is_active, cover_bytes);
+            }
             need_anim |= self.widget.render(
                 &self.ctx,
                 &self.track.title,
@@ -252,10 +270,23 @@ impl AppState {
                 self.bottom_is_instrumental,
                 self.track.is_playing,
                 self.bottom_timed_ms,
+                self.is_light_theme,
+                self.accent_rgb,
             );
         }
         if self.flyout.visible {
+            if sync_layout {
+                let cover_bytes = self.track.thumbnail_bytes.as_ref().map(|a| a.as_slice());
+                let has_strip = self.is_lyrics_mode();
+                self.flyout
+                    .update_position(&self.ctx, cover_bytes, self.widget.client_x, has_strip);
+            }
             let pos = self.current_position_ms();
+            let triplet = flyout_lyric_lines(
+                self.lyrics_enabled,
+                self.lyrics.as_deref(),
+                self.last_lyric_index,
+            );
             need_anim |= self.flyout.render(
                 &self.ctx,
                 &self.track.title,
@@ -264,6 +295,9 @@ impl AppState {
                 self.track.is_playing,
                 pos,
                 self.track.duration_ms,
+                self.is_light_theme,
+                self.accent_rgb,
+                triplet,
             );
         }
         self.set_anim_timer(need_anim);
@@ -356,6 +390,27 @@ impl AppState {
                 self.set_lyrics_timer(self.is_lyrics_mode() && self.track.is_playing);
                 self.render_all();
             }
+            CMD_POS_LEFT | CMD_POS_RIGHT => {
+                let next = if cmd == CMD_POS_RIGHT {
+                    WidgetPosition::Right
+                } else {
+                    WidgetPosition::Left
+                };
+                settings::set_widget_position(next);
+                self.widget.position = next;
+                let cover_bytes = self.track.thumbnail_bytes.as_ref().map(|a| a.as_slice());
+                self.widget
+                    .sync_parent_and_position(&self.ctx, self.track.is_active, cover_bytes);
+                if self.flyout.visible {
+                    self.flyout.update_position(
+                        &self.ctx,
+                        cover_bytes,
+                        self.widget.client_x,
+                        self.is_lyrics_mode(),
+                    );
+                }
+                self.render_all();
+            }
             CMD_STARTUP => {
                 settings::toggle_startup();
             }
@@ -384,11 +439,50 @@ impl AppState {
             self.set_progress_timer(false);
         } else if self.flyout.can_toggle_open() && self.track.is_active {
             let cover_bytes = self.track.thumbnail_bytes.as_ref().map(|a| a.as_slice());
-            self.flyout.show(&self.ctx, cover_bytes, true);
+            self.flyout.show(
+                &self.ctx,
+                cover_bytes,
+                self.widget.client_x,
+                self.is_lyrics_mode(),
+                true,
+            );
             self.set_progress_timer(self.track.is_playing);
             self.render_all();
         }
     }
+}
+
+fn flyout_lyric_lines<'a>(
+    enabled: bool,
+    lyrics: Option<&'a SyncedLyrics>,
+    idx: i32,
+) -> Option<[&'a str; 5]> {
+    if !enabled {
+        return None;
+    }
+    let lines = &lyrics?.lines;
+    if lines.is_empty() {
+        return None;
+    }
+    let line_at = |i: i32| -> &'a str {
+        if i >= 0 && (i as usize) < lines.len() {
+            lines[i as usize].text.as_str()
+        } else {
+            ""
+        }
+    };
+    let cur = if idx >= 0 && (idx as usize) < lines.len() {
+        lines[idx as usize].text.as_str()
+    } else {
+        "♪"
+    };
+    Some([
+        line_at(idx - 2),
+        line_at(idx - 1),
+        cur,
+        line_at(idx + 1),
+        line_at(idx + 2),
+    ])
 }
 
 fn find_next_non_empty(lines: &[LyricLine], start: usize) -> &str {
@@ -420,6 +514,7 @@ fn main() {
 
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        tray::enable_dark_menus();
 
         let Ok(ctx) = RenderContext::new() else {
             CoUninitialize();
@@ -458,6 +553,9 @@ fn main() {
             )
         };
 
+        let is_light_theme = settings::is_system_light_theme();
+        flyout.set_light_theme(is_light_theme);
+
         let mut state = AppState {
             ctx,
             widget,
@@ -483,6 +581,8 @@ fn main() {
             progress_timer_on: false,
             widget_tracking_mouse: false,
             flyout_tracking_mouse: false,
+            is_light_theme,
+            accent_rgb: None,
         };
 
         if preview_mode {
@@ -522,7 +622,13 @@ fn main() {
                 .widget
                 .sync_parent_and_position(&state.ctx, true, cover_bytes);
             if preview_flyout {
-                state.flyout.show(&state.ctx, cover_bytes, false);
+                state.flyout.show(
+                    &state.ctx,
+                    cover_bytes,
+                    state.widget.client_x,
+                    state.is_lyrics_mode(),
+                    false,
+                );
             }
             state.set_lyrics_timer(true);
             state.render_all();
@@ -618,6 +724,30 @@ unsafe extern "system" fn widget_wndproc(
                 app.drain_events();
                 Some(LRESULT(0))
             }
+            WM_SETTINGCHANGE => {
+                app.is_light_theme = settings::is_system_light_theme();
+                app.flyout.set_light_theme(app.is_light_theme);
+                app.render_all();
+                Some(LRESULT(0))
+            }
+            WM_MBUTTONUP => {
+                if app.preview_mode {
+                    app.track.is_playing = !app.track.is_playing;
+                } else if let Some(ref s) = app.smtc {
+                    s.send(SmtcCommand::TogglePlayPause);
+                }
+                app.render_all();
+                Some(LRESULT(0))
+            }
+            WM_MOUSEWHEEL => {
+                let delta = ((wparam.0 >> 16) as i16) as i32;
+                let step = if delta > 0 { 5 } else { -5 };
+                if let Some(pct) = audio::adjust_spotify_volume(step) {
+                    app.widget.volume_hud = Some((pct, Instant::now()));
+                    app.render_all();
+                }
+                Some(LRESULT(0))
+            }
             WM_DPICHANGED | WM_DPICHANGED_AFTERPARENT => {
                 let cover_bytes = app.track.thumbnail_bytes.as_ref().map(|a| a.as_slice());
                 app.widget.force_refresh(&app.ctx, cover_bytes);
@@ -629,7 +759,7 @@ unsafe extern "system" fn widget_wndproc(
             WM_TIMER => {
                 match wparam.0 {
                     TIMER_ANIM => {
-                        app.render_all();
+                        app.render_inner(false);
                     }
                     TIMER_LYRICS => {
                         if app.update_active_lyric(true) {
@@ -797,6 +927,15 @@ unsafe extern "system" fn flyout_wndproc(
                 }
                 Some(LRESULT(0))
             }
+            WM_MOUSEWHEEL => {
+                let delta = ((wparam.0 >> 16) as i16) as i32;
+                let step = if delta > 0 { 5 } else { -5 };
+                if let Some(pct) = audio::adjust_spotify_volume(step) {
+                    app.widget.volume_hud = Some((pct, Instant::now()));
+                    app.render_all();
+                }
+                Some(LRESULT(0))
+            }
             WM_LBUTTONDOWN => {
                 let (x, y) = mouse_xy_dip(lparam, app.flyout.scale);
                 app.flyout.press_prev =
@@ -906,4 +1045,59 @@ unsafe extern "system" fn tray_wndproc(
     });
 
     handled.unwrap_or_else(|| default_wndproc(hwnd, msg, wparam, lparam))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_lyrics() -> SyncedLyrics {
+        SyncedLyrics {
+            lines: ["a", "b", "c", "d", "e"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, text)| LyricLine {
+                    time_ms: i as i64 * 1000,
+                    text: text.to_string(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn flyout_lyric_lines_windows() {
+        let lyrics = sample_lyrics();
+        assert_eq!(flyout_lyric_lines(false, Some(&lyrics), 2), None);
+        assert_eq!(
+            flyout_lyric_lines(true, Some(&lyrics), 0),
+            Some(["", "", "a", "b", "c"])
+        );
+        assert_eq!(
+            flyout_lyric_lines(true, Some(&lyrics), 2),
+            Some(["a", "b", "c", "d", "e"])
+        );
+        assert_eq!(
+            flyout_lyric_lines(true, Some(&lyrics), 4),
+            Some(["c", "d", "e", "", ""])
+        );
+        assert_eq!(
+            flyout_lyric_lines(true, Some(&lyrics), -1),
+            Some(["", "", "♪", "a", "b"])
+        );
+    }
+
+    #[test]
+    fn flyout_lyric_transition_endpoints() {
+        let (y0, a0) = renderer::flyout_lyric_transition(0.0, 1.0);
+        assert!((y0 - 24.0).abs() < 1e-4);
+        assert_eq!(a0, [0.52, 0.98, 0.52, 0.26, 0.0]);
+
+        let (y1, a1) = renderer::flyout_lyric_transition(1.0, 1.0);
+        assert!(y1.abs() < 1e-4);
+        assert_eq!(a1, [0.26, 0.52, 0.98, 0.52, 0.26]);
+
+        let (yb, ab) = renderer::flyout_lyric_transition(0.0, -1.0);
+        assert!((yb + 24.0).abs() < 1e-4);
+        assert_eq!(ab, [0.0, 0.26, 0.52, 0.98, 0.52]);
+    }
 }
