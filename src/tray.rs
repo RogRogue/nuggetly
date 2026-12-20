@@ -35,7 +35,7 @@ impl TrayIcon {
     pub fn new(wndproc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> windows::Win32::Foundation::LRESULT) -> windows::core::Result<Self> {
         unsafe {
             let hinst = windows::Win32::System::LibraryLoader::GetModuleHandleW(None)?;
-            let class_name = to_wide_null("SpotifyTaskbarWidgetRsTray");
+            let class_name = to_wide_null("NuggetTray");
             let wc = WNDCLASSW {
                 lpfnWndProc: Some(wndproc),
                 hInstance: hinst.into(),
@@ -71,7 +71,7 @@ impl TrayIcon {
                 hIcon: hicon,
                 ..Default::default()
             };
-            let tip = "Spotify Taskbar Widget";
+            let tip = "Nugget";
             for (i, u) in tip.encode_utf16().take(127).enumerate() {
                 nid.szTip[i] = u;
             }

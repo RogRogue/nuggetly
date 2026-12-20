@@ -310,7 +310,7 @@ impl SettingsWindow {
             let hicon_big = create_app_hicon(48);
             let hicon_small = create_app_hicon(16);
             let hinst = GetModuleHandleW(None)?;
-            let class_name = to_wide_null("SpotifyTaskbarWidgetRsSettings");
+            let class_name = to_wide_null("NuggetSettings");
             let wc = WNDCLASSW {
                 lpfnWndProc: Some(wndproc),
                 hInstance: hinst.into(),
@@ -333,7 +333,7 @@ impl SettingsWindow {
             let hwnd = CreateWindowExW(
                 WS_EX_APPWINDOW,
                 PCWSTR(class_name.as_ptr()),
-                PCWSTR(to_wide_null("Spotify Taskbar Widget").as_ptr()),
+                PCWSTR(to_wide_null("Nugget").as_ptr()),
                 WS_OVERLAPPEDWINDOW,
                 x,
                 y,
@@ -1495,7 +1495,7 @@ fn draw_settings(
         draw_app_icon_bmp(rt, win.app_icon_title_bmp.as_ref(), 25.0, 24.0, 19.0);
         draw_simple_text(
             rt,
-            "Spotify Taskbar Widget",
+            "Nugget",
             &ctx.fmt_set_titlebar,
             Rgba(theme.ink_primary, theme.ink_primary, theme.ink_primary, title_alpha),
             D2D_RECT_F { left: 42.0, top: 10.0, right: (w - 148.0).max(120.0), bottom: 38.0 },
@@ -2239,7 +2239,7 @@ fn draw_taskbar_preview(
             D2D_RECT_F { left: tray_left + 28.0, top: tb_top, right: tray_r, bottom: r.bottom },
         );
 
-        // 5. High-fidelity miniature Spotify Taskbar Widget (never overlaps dock or tray)
+        // 5. High-fidelity miniature Nugget widget (never overlaps dock or tray)
         let left_avail = (dock_left - (r.left + 8.0) - 8.0).max(96.0);
         let right_avail = (tray_left - dock_right - 12.0).max(96.0);
         let side_avail = left_avail.min(right_avail);
@@ -2874,15 +2874,15 @@ fn draw_about_tab(
     draw_app_icon_bmp(rt, win.app_icon_hero_bmp.as_ref(), cx + 40.0, hero_y + hero_h * 0.5, 44.0);
     draw_simple_text(
         rt,
-        "Spotify Taskbar Widget",
+        "Nugget",
         &ctx.fmt_set_body_strong,
         theme.text_primary,
-        D2D_RECT_F { left: cx + 76.0, top: hero_y + 18.0, right: cx + 280.0, bottom: hero_y + 42.0 },
+        D2D_RECT_F { left: cx + 76.0, top: hero_y + 18.0, right: cx + 140.0, bottom: hero_y + 42.0 },
     );
 
     // Accent version pill badge (centered text, snug to title)
     unsafe {
-        let badge_r = D2D_RECT_F { left: cx + 234.0, top: hero_y + 20.0, right: cx + 286.0, bottom: hero_y + 40.0 };
+        let badge_r = D2D_RECT_F { left: cx + 134.0, top: hero_y + 20.0, right: cx + 186.0, bottom: hero_y + 40.0 };
         let badge = D2D1_ROUNDED_RECT {
             rect: badge_r,
             radiusX: 10.0,

@@ -852,9 +852,9 @@ fn main() {
         || args.iter().any(|a| a.eq_ignore_ascii_case("--preview"));
 
     let mutex_name = if preview_mode {
-        "Global\\SpotifyTaskbarWidgetRs_Preview"
+        "Global\\Nugget_Preview"
     } else {
-        "Global\\SpotifyTaskbarWidgetRs_SingleInstance"
+        "Global\\Nugget_SingleInstance"
     };
 
     unsafe {

@@ -1,21 +1,21 @@
 <div align="center">
 
-<img src="docs/icon.png" alt="Spotify Taskbar Widget icon" width="88" height="88" />
+<img src="docs/icon.png" alt="Nugget icon" width="88" height="88" />
 
-# Spotify Taskbar Widget
+# Nugget
 
 **A lightweight, native Windows 11 taskbar media player with live synced lyrics, translucent Acrylic glass, and zero bloat.**
 
-[![Platform](https://img.shields.io/badge/Windows-11%20(64--bit)-0078D4?style=flat-square&logo=windows11&logoColor=white)](https://github.com/RogRogue/spotify-taskbar-widget/releases/latest)
-[![Release](https://img.shields.io/github/v/release/RogRogue/spotify-taskbar-widget?style=flat-square&color=FF5E7E)](https://github.com/RogRogue/spotify-taskbar-widget/releases/latest)
-[![Size](https://img.shields.io/badge/Single%20.exe-~825%20KB-FF9626?style=flat-square)](https://github.com/RogRogue/spotify-taskbar-widget/releases/latest)
+[![Platform](https://img.shields.io/badge/Windows-11%20(64--bit)-0078D4?style=flat-square&logo=windows11&logoColor=white)](https://github.com/RogRogue/nugget/releases/latest)
+[![Release](https://img.shields.io/github/v/release/RogRogue/nugget?style=flat-square&color=FF5E7E)](https://github.com/RogRogue/nugget/releases/latest)
+[![Size](https://img.shields.io/badge/Single%20.exe-~825%20KB-FF9626?style=flat-square)](https://github.com/RogRogue/nugget/releases/latest)
 [![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-24292F?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 
-**[Download Latest Release](https://github.com/RogRogue/spotify-taskbar-widget/releases/latest)** · [Features](#features) · [Quick Start](#quick-start) · [Controls](#controls) · [FAQ](#faq--troubleshooting)
+**[Download Latest Release](https://github.com/RogRogue/nugget/releases/latest)** · [Features](#features) · [Quick Start](#quick-start) · [Controls](#controls) · [FAQ](#faq--troubleshooting)
 
 <br />
 
-<img src="docs/settings-general.png" alt="Spotify Taskbar Widget Settings" width="760" />
+<img src="docs/settings-general.png" alt="Nugget Settings" width="760" />
 
 </div>
 
@@ -51,8 +51,8 @@
 
 ## Quick Start
 
-1. Download **`spotify-taskbar-widget.exe`** from the [**Latest Release**](https://github.com/RogRogue/spotify-taskbar-widget/releases/latest).
-2. Place it in a permanent folder (for example, `Documents\SpotifyTaskbarWidget\`) and double-click to run.
+1. Download **`nugget.exe`** from the [**Latest Release**](https://github.com/RogRogue/nugget/releases/latest).
+2. Place it in a permanent folder (for example, `Documents\Nugget\`) and double-click to run.
 3. Play a song in Spotify (or any allowed media app). The widget appears automatically on your Windows 11 taskbar.
 4. Click the icon in the **system tray** anytime to open Settings, customize placement, toggle lyrics, or enable **Start with Windows**.
 
@@ -95,7 +95,7 @@ The widget automatically hides when no allowed media app is active. Start playin
 <details>
 <summary><b>How do I start it automatically with Windows?</b></summary>
 <br />
-Open Settings from the system tray icon and toggle <b>Start with Windows</b> on. Keep <code>spotify-taskbar-widget.exe</code> in the same folder afterwards so the startup entry stays valid.
+Open Settings from the system tray icon and toggle <b>Start with Windows</b> on. Keep <code>nugget.exe</code> in the same folder afterwards so the startup entry stays valid.
 </details>
 
 <details>
@@ -103,8 +103,8 @@ Open Settings from the system tray icon and toggle <b>Start with Windows</b> on.
 <br />
 1. Disable <b>Start with Windows</b> in Settings.<br />
 2. Choose <b>Exit</b> from the Settings sidebar or right-click menu.<br />
-3. Delete <code>spotify-taskbar-widget.exe</code>.<br />
-4. <i>Optional:</i> Remove cached lyrics at <code>%LOCALAPPDATA%\SpotifyTaskbarWidget\lyrics-cache</code> and registry key <code>HKCU\Software\SpotifyTaskbarWidget</code>.
+3. Delete <code>nugget.exe</code>.<br />
+4. <i>Optional:</i> Remove cached lyrics at <code>%LOCALAPPDATA%\Nugget\lyrics-cache</code> and registry key <code>HKCU\Software\Nugget</code>.
 </details>
 
 ---
@@ -119,18 +119,18 @@ Built with Rust, `windows-rs`, Direct2D / DirectWrite, WIC, WinRT SMTC, and WinH
 ```powershell
 cargo test
 cargo build --release
-.\target\release\spotify-taskbar-widget.exe
+.\target\release\nugget.exe
 ```
 
 Preview flags (no active Spotify session required):
 
 ```powershell
-.\target\release\spotify-taskbar-widget.exe --preview
-.\target\release\spotify-taskbar-widget.exe --preview-flyout
-.\target\release\spotify-taskbar-widget.exe --preview-settings
-.\target\release\spotify-taskbar-widget.exe --preview-settings-media
-.\target\release\spotify-taskbar-widget.exe --preview-settings-about
-.\target\release\spotify-taskbar-widget.exe --preview-settings --preview-light
+.\target\release\nugget.exe --preview
+.\target\release\nugget.exe --preview-flyout
+.\target\release\nugget.exe --preview-settings
+.\target\release\nugget.exe --preview-settings-media
+.\target\release\nugget.exe --preview-settings-about
+.\target\release\nugget.exe --preview-settings --preview-light
 ```
 
 </details>

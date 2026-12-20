@@ -67,7 +67,7 @@ pub fn start_lyrics_service(notify_hwnd: HWND, event_tx: Sender<AppEvent>) -> Ly
         .name("lyrics-worker".into())
         .spawn(move || {
             let cache_dir = std::env::var_os("LOCALAPPDATA")
-                .map(|p| PathBuf::from(p).join("SpotifyTaskbarWidget").join("lyrics-cache"));
+                .map(|p| PathBuf::from(p).join("Nugget").join("lyrics-cache"));
             let mut not_found = HashSet::<String>::new();
 
             while let Ok(req) = rx.recv() {
@@ -200,7 +200,7 @@ fn fetch_search_fallback(title: &str, artist: &str, duration_ms: i64) -> Option<
 
 fn winhttp_get_https(host: &str, path: &str) -> Option<String> {
     unsafe {
-        let ua = to_wide_null("SpotifyTaskbarWidget-RS/1.0");
+        let ua = to_wide_null(concat!("Nugget/", env!("CARGO_PKG_VERSION")));
         let h_session = WinHttpOpen(
             PCWSTR(ua.as_ptr()),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
