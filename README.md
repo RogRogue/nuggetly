@@ -4,7 +4,7 @@
 
 # Nuggetly
 
-**A lightweight, native Windows 11 taskbar media player with live synced lyrics, translucent Ruby Velvet glass, and zero bloat.**
+**A lightweight, native Windows 11 taskbar media player with live synced lyrics, Ruby Velvet Mica Alt glass, and zero bloat.**
 
 [![Platform](https://img.shields.io/badge/Windows-11%20(64--bit)-0078D4?style=flat-square&logo=windows11&logoColor=white)](https://github.com/RogRogue/nuggetly/releases/latest)
 [![Release](https://img.shields.io/github/v/release/RogRogue/nuggetly?style=flat-square&color=E12D4B)](https://github.com/RogRogue/nuggetly/releases/latest)
@@ -26,7 +26,7 @@
 - **Native Taskbar Player** — Sits cleanly inside the Windows 11 taskbar with album art, scrolling title/artist, and Play/Pause + Next controls. Align it to the **Left** or **Right** anytime.
 - **Live Synced Lyrics** — Fetches time-synced lyrics automatically from [LRCLIB](https://lrclib.net/) with smooth transitions and local caching. Toggle lyrics on or off with a single click.
 - **Translucent Media Flyout** — Click the widget to open a compact blur-behind player card featuring larger album art, a 5-line synced lyrics view, clickable seek bar, and full transport controls.
-- **Ruby Velvet Frosted Glass Settings** — A Fluent 2 settings window with translucent blur-behind glass, crimson-ruby tinted accents, smooth 60 fps transitions, a live taskbar preview, automatic **Dark / Light** theme support, and **English / Turkish** UI.
+- **Ruby Velvet Mica Alt Settings** — A Fluent 2 settings window with native Windows 11 Mica Alt backdrop, crimson-ruby tinted accents, smooth 60 fps transitions, a live taskbar preview, automatic **Dark / Light** theme support, and **English / Turkish** UI.
 - **Smart Media Source Filtering** — Choose between **Allow List** and **Block List**, pick currently playing apps from a live dropdown, or add custom executables manually (e.g. `Spotify.exe`, `Chrome.exe`).
 - **Tiny Footprint** — Standalone **~890 KB** executable using roughly **12 MB private RAM** and **0% idle CPU**. No installer, no Electron, no WebView2, no .NET runtime.
 

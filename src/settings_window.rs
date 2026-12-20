@@ -46,7 +46,7 @@ pub const SETTINGS_MIN_W_DIP: f32 = 600.0;
 pub const SETTINGS_MIN_H_DIP: f32 = 440.0;
 
 const DWMWA_SYSTEMBACKDROP_TYPE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(38);
-const DWMSBT_TRANSIENTWINDOW: i32 = 3; // Official Windows 11 Acrylic
+const DWMSBT_TABBEDWINDOW: i32 = 4; // Official Windows 11 Mica Alt
 
 const TITLEBAR_H: f32 = 48.0;
 const PANE_COLLAPSED_W: f32 = 52.0;
@@ -367,12 +367,12 @@ impl SettingsWindow {
             };
             let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
 
-            // Official Windows 11 Native Acrylic (activated properly via DefWindowProc WM_NCACTIVATE)
-            let acrylic: i32 = DWMSBT_TRANSIENTWINDOW;
+            // Official Windows 11 Mica Alt (smooth wallpaper-tinted backdrop, edge/animation-safe)
+            let mica_alt: i32 = DWMSBT_TABBEDWINDOW;
             if DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_SYSTEMBACKDROP_TYPE,
-                &acrylic as *const i32 as *const _,
+                &mica_alt as *const i32 as *const _,
                 std::mem::size_of::<i32>() as u32,
             )
             .is_err()
@@ -1446,7 +1446,7 @@ fn draw_settings(
         // Clear to transparent so Windows 11 DWM Mica shows behind the veil.
         rt.Clear(Some(&Rgba(0.0, 0.0, 0.0, 0.0).to_d2d()));
 
-        // Sheer vibrant Ruby Velvet tint over active Native Windows 11 Acrylic
+        // Sheer vibrant Ruby Velvet tint over Windows 11 Mica Alt backdrop
         let full_r = D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h };
         let (base_top, base_bot, ruby_glow) = if theme.is_light {
             (
