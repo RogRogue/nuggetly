@@ -1,0 +1,117 @@
+<Page
+    x:Class="NuggetlySettings.Pages.MediaPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+    Title="Media Sources">
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel MaxWidth="920" Margin="24,18,28,28">
+            <TextBlock
+                x:Name="PageTitle"
+                Text="Media Sources"
+                FontSize="26"
+                FontWeight="SemiBold"
+                Margin="0,0,0,20" />
+
+            <ui:CardControl Icon="{ui:SymbolIcon Filter24}" Margin="0,0,0,4">
+                <ui:CardControl.Header>
+                    <StackPanel>
+                        <TextBlock x:Name="EnableFilterTitle" Text="Enable app filtering" FontSize="14" />
+                        <TextBlock x:Name="EnableFilterDesc" Text="Control which media apps Nuggetly tracks." FontSize="12" Opacity="0.65" TextWrapping="Wrap" />
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <ui:ToggleSwitch x:Name="FilterToggle" Checked="FilterToggle_Toggled" Unchecked="FilterToggle_Toggled" />
+            </ui:CardControl>
+
+            <ui:CardControl x:Name="FilterModeCard" Icon="{ui:SymbolIcon ShieldTask24}" Margin="0,0,0,16">
+                <ui:CardControl.Header>
+                    <StackPanel>
+                        <TextBlock x:Name="FilterModeTitle" Text="Filter mode" FontSize="14" />
+                        <TextBlock x:Name="FilterModeDesc" Text="Allow only selected apps or block selected apps." FontSize="12" Opacity="0.65" TextWrapping="Wrap" />
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <ComboBox x:Name="ModeCombo" MinWidth="156" SelectionChanged="ModeCombo_SelectionChanged">
+                    <ComboBoxItem x:Name="ModeWhitelistItem" Content="Whitelist" Tag="whitelist" />
+                    <ComboBoxItem x:Name="ModeBlacklistItem" Content="Blacklist" Tag="blacklist" />
+                </ComboBox>
+            </ui:CardControl>
+
+            <!-- Active Sessions & App List Card -->
+            <ui:Card x:Name="AppsListCard" VerticalContentAlignment="Stretch" Padding="18">
+                <StackPanel>
+                    <TextBlock x:Name="AppsListTitle" Text="Allowed apps" FontSize="16" FontWeight="SemiBold" />
+                    <TextBlock x:Name="AppsListDesc" Text="Add running sessions or type an app name below." FontSize="12" Opacity="0.65" Margin="0,2,0,14" TextWrapping="Wrap" />
+
+                    <!-- Discovered Active Sessions -->
+                    <WrapPanel x:Name="ActiveSessionsPanel" Margin="0,0,0,12" Visibility="Collapsed" />
+                    <TextBlock x:Name="NoActiveHint" Text="No active media sessions detected." FontSize="12" Opacity="0.55" Margin="0,0,0,12" Visibility="Collapsed" />
+
+                    <!-- Manual Add Row -->
+                    <TextBlock x:Name="ManualLabel" Text="Add manually" FontSize="12" Opacity="0.72" Margin="0,0,0,6" />
+                    <Grid Margin="0,0,0,16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <ui:TextBox
+                            x:Name="CustomAppInput"
+                            Grid.Column="0"
+                            PlaceholderText="Spotify, chrome.exe..."
+                            KeyDown="CustomAppInput_KeyDown" />
+                        <ui:Button
+                            x:Name="AddAppBtn"
+                            Grid.Column="1"
+                            Margin="8,0,0,0"
+                            MinWidth="76"
+                            VerticalAlignment="Stretch"
+                            Appearance="Primary"
+                            Content="Add"
+                            Click="AddAppBtn_Click" />
+                    </Grid>
+
+                    <!-- Current Filtered Apps -->
+                    <ItemsControl x:Name="CurrentAppsList">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border
+                                    Padding="12,8"
+                                    Margin="0,0,0,4"
+                                    CornerRadius="6"
+                                    Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}"
+                                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <ui:SymbolIcon Symbol="MusicNote220" FontSize="14" Opacity="0.75" Margin="0,0,8,0" />
+                                            <TextBlock Text="{Binding Label}" FontSize="13.5" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                        <ui:Button
+                                            Grid.Column="1"
+                                            Content="{Binding RemoveLabel}"
+                                            Tag="{Binding Token}"
+                                            Appearance="Secondary"
+                                            Padding="10,4"
+                                            Click="RemoveAppBtn_Click" />
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+
+                    <TextBlock
+                        x:Name="EmptyListHint"
+                        Text="No apps added yet."
+                        FontSize="12"
+                        Opacity="0.55"
+                        Margin="2,4,0,0"
+                        Visibility="Collapsed" />
+                </StackPanel>
+            </ui:Card>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

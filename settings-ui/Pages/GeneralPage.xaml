@@ -1,0 +1,91 @@
+<Page
+    x:Class="NuggetlySettings.Pages.GeneralPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+    Title="General">
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel MaxWidth="920" Margin="24,18,28,28">
+            <TextBlock
+                x:Name="PageTitle"
+                Text="General"
+                FontSize="26"
+                FontWeight="SemiBold"
+                Margin="0,0,0,20" />
+
+            <!-- Appearance & Position Section -->
+            <TextBlock
+                x:Name="AppearanceHeader"
+                Text="Appearance"
+                FontSize="14"
+                FontWeight="SemiBold"
+                Margin="0,0,0,8" />
+
+            <ui:CardControl Icon="{ui:SymbolIcon TextQuote20}" Margin="0,0,0,4">
+                <ui:CardControl.Header>
+                    <StackPanel>
+                        <TextBlock x:Name="LyricsTitle" Text="Show lyrics" FontSize="14" />
+                        <TextBlock x:Name="LyricsDesc" Text="Display synchronized lyrics inside the taskbar widget." FontSize="12" Opacity="0.65" TextWrapping="Wrap" />
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <ui:ToggleSwitch x:Name="LyricsToggle" Checked="LyricsToggle_Toggled" Unchecked="LyricsToggle_Toggled" />
+            </ui:CardControl>
+
+            <ui:CardControl Icon="{ui:SymbolIcon PlayCircle24}" Margin="0,0,0,4">
+                <ui:CardControl.Header>
+                    <StackPanel>
+                        <TextBlock x:Name="ControlsTitle" Text="Show media controls" FontSize="14" />
+                        <TextBlock x:Name="ControlsDesc" Text="Show previous, play/pause, and next buttons on the taskbar." FontSize="12" Opacity="0.65" TextWrapping="Wrap" />
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <ui:ToggleSwitch x:Name="ControlsToggle" Checked="ControlsToggle_Toggled" Unchecked="ControlsToggle_Toggled" />
+            </ui:CardControl>
+
+            <ui:CardControl Icon="{ui:SymbolIcon AlignLeft24}" Margin="0,0,0,4">
+                <ui:CardControl.Header>
+                    <StackPanel>
+                        <TextBlock x:Name="PositionTitle" Text="Taskbar position" FontSize="14" />
+                        <TextBlock x:Name="PositionDesc" Text="Choose which side of the taskbar hosts Nuggetly." FontSize="12" Opacity="0.65" TextWrapping="Wrap" />
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <ComboBox x:Name="PositionCombo" MinWidth="156" SelectionChanged="PositionCombo_SelectionChanged">
+                    <ComboBoxItem x:Name="PosLeftItem" Content="Left" Tag="left" />
+                    <ComboBoxItem x:Name="PosRightItem" Content="Right" Tag="right" />
+                </ComboBox>
+            </ui:CardControl>
+
+            <!-- System / Behavior Section -->
+            <TextBlock
+                x:Name="BehaviorHeader"
+                Text="System"
+                FontSize="14"
+                FontWeight="SemiBold"
+                Margin="0,18,0,8" />
+
+            <ui:CardControl Icon="{ui:SymbolIcon LocalLanguage24}" Margin="0,0,0,4">
+                <ui:CardControl.Header>
+                    <StackPanel>
+                        <TextBlock x:Name="LanguageTitle" Text="Language" FontSize="14" />
+                        <TextBlock x:Name="LanguageDesc" Text="Select display language for Nuggetly." FontSize="12" Opacity="0.65" TextWrapping="Wrap" />
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <ComboBox x:Name="LanguageCombo" MinWidth="156" SelectionChanged="LanguageCombo_SelectionChanged">
+                    <ComboBoxItem x:Name="LangAutoItem" Content="Automatic" Tag="auto" />
+                    <ComboBoxItem Content="Türkçe" Tag="tr" />
+                    <ComboBoxItem Content="English" Tag="en" />
+                </ComboBox>
+            </ui:CardControl>
+
+            <ui:CardControl Icon="{ui:SymbolIcon Power24}" Margin="0,0,0,4">
+                <ui:CardControl.Header>
+                    <StackPanel>
+                        <TextBlock x:Name="StartupTitle" Text="Start with Windows" FontSize="14" />
+                        <TextBlock x:Name="StartupDesc" Text="Launch Nuggetly in the background when you sign in." FontSize="12" Opacity="0.65" TextWrapping="Wrap" />
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <ui:ToggleSwitch x:Name="StartupToggle" Checked="StartupToggle_Toggled" Unchecked="StartupToggle_Toggled" />
+            </ui:CardControl>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

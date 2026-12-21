@@ -18,9 +18,13 @@ const BLOCKED_APPS_VALUE: &str = "BlockedApps";
 const LAST_UPDATE_CHECK_VALUE: &str = "LastUpdateCheck";
 const PERSONALIZE_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
 const SYSTEM_LIGHT_THEME_VALUE: &str = "SystemUsesLightTheme";
+#[allow(dead_code)]
 const ACCENT_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent";
+#[allow(dead_code)]
 const ACCENT_PALETTE_VALUE: &str = "AccentPalette";
+#[allow(dead_code)]
 const DWM_KEY: &str = "Software\\Microsoft\\Windows\\DWM";
+#[allow(dead_code)]
 const DWM_ACCENT_VALUE: &str = "AccentColor";
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_VALUE: &str = "Nuggetly";
@@ -488,6 +492,7 @@ pub fn parse_accent_palette(bytes: &[u8], is_light: bool) -> Option<(f32, f32, f
     Some((r, g, b))
 }
 
+#[allow(dead_code)]
 fn parse_dwm_accent_dword(val: u32, is_light: bool) -> (f32, f32, f32) {
     // DWM AccentColor is ABGR
     let mut r = (val & 0xFF) as f32 / 255.0;
@@ -505,6 +510,7 @@ fn parse_dwm_accent_dword(val: u32, is_light: bool) -> (f32, f32, f32) {
     (r, g, b)
 }
 
+#[allow(dead_code)]
 pub fn get_windows_accent_color(is_light: bool) -> (f32, f32, f32) {
     let fallback = if is_light {
         (0.0, 0.373, 0.722) // #005FB8

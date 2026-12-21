@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::OnceLock;
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 
+#[allow(dead_code)]
 pub struct Strings {
     pub show_lyrics: &'static str,
     pub show_controls: &'static str,
@@ -135,7 +136,7 @@ const TR: Strings = Strings {
     about_theme_light: "Açık",
     about_active_filter: "Aktif Filtre",
     about_engine: "Görüntü Motoru",
-    about_engine_val: "Yerel Rust · Direct2D · DWM Mica Alt",
+    about_engine_val: "Yerel Rust · Direct2D + WPF-UI · Windows 11 Mica",
     about_active_track: "Çalan Parça",
     about_idle: "Aktif medya yok",
     lyrics_desc: "Görev çubuğunda ve açılır menüde canlı sözler",
@@ -220,7 +221,7 @@ const EN: Strings = Strings {
     about_theme_light: "Light",
     about_active_filter: "Active Filter",
     about_engine: "Render Engine",
-    about_engine_val: "Native Rust · Direct2D · DWM Mica Alt",
+    about_engine_val: "Native Rust · Direct2D + WPF-UI · Windows 11 Mica",
     about_active_track: "Now Playing",
     about_idle: "No active media",
     lyrics_desc: "Live synced lyrics on taskbar and flyout",

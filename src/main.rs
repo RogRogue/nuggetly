@@ -20,12 +20,12 @@ use renderer::{
     point_in_rect, taskbar_next_rect, taskbar_play_rect, taskbar_prev_rect, RenderContext,
 };
 use settings::{AppLanguage, FilterMode, WidgetPosition};
-use settings_window::{OpenDropdown, SettingsAction, SettingsDrawParams, SettingsTab, SettingsWindow};
+use settings_window::{parse_js_action, SettingsAction, SettingsDrawParams, SettingsProcessEvent, SettingsTab, SettingsWindow};
 use smtc::{start_smtc_service, SmtcCommand, SmtcHandle};
 use state::{
     create_preview_album_art, to_wide_null, AppEvent, LyricLine, SyncedLyrics, TrackInfo,
     WM_APP_LYRICS_UPDATED, WM_APP_SHOW_SETTINGS, WM_APP_TIMELINE_UPDATED, WM_APP_TRACK_UPDATED,
-    WM_APP_UPDATE_CHANGED, WM_TRAY_ICON,
+    WM_APP_UPDATE_CHANGED, WM_APP_WEBVIEW_MSG, WM_TRAY_ICON,
 };
 use updater::{start_updater_service, UpdateInfo, UpdateStatus, UpdaterHandle};
 use std::cell::RefCell;
@@ -44,46 +44,30 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
-use windows::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromRect, MonitorFromWindow,
-    ScreenToClient, HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
-};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{
-    GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
-};
-use windows::Win32::UI::Shell::{
-    SHAppBarMessage, ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETSTATE, ABM_GETTASKBARPOS,
-    ABS_AUTOHIDE, APPBARDATA,
+    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, FindWindowW, GetClientRect, GetCursorPos, GetMessageW, GetWindowRect,
-    IsIconic, IsWindowVisible, IsZoomed, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage,
-    SetCursor, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, HTCLIENT,
-    IDC_ARROW, IDC_HAND, IDC_IBEAM, MA_NOACTIVATE, MINMAXINFO, MSG, NCCALCSIZE_PARAMS,
-    SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW, WA_INACTIVE, WM_ACTIVATE,
-    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DPICHANGED,
-    WM_DPICHANGED_AFTERPARENT, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_GETOBJECT, WM_IME_NOTIFY,
-    WM_IME_SETCONTEXT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT, WM_PAINT,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_TIMER,
+    DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, GetWindowRect, KillTimer,
+    LoadCursorW, PostMessageW, PostQuitMessage, SetCursor, SetTimer, TranslateMessage, HTCLIENT,
+    IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MSG, WA_INACTIVE, WM_ACTIVATE, WM_DPICHANGED,
+    WM_DPICHANGED_AFTERPARENT, WM_GETOBJECT, WM_IME_NOTIFY, WM_IME_SETCONTEXT, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCCALCSIZE, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_TIMER,
     WM_WINDOWPOSCHANGING,
 };
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
-const WM_SYNCPAINT: u32 = 0x0088;
-const WM_NCUAHDRAWCAPTION: u32 = 0x00AE;
-const WM_NCUAHDRAWFRAME: u32 = 0x00AF;
 
 const TIMER_ANIM: usize = 1;
 const TIMER_LYRICS: usize = 2;
 const TIMER_ANCHOR: usize = 3;
 const TIMER_PROGRESS: usize = 4;
-const TIMER_CARET: usize = 5;
 const TIMER_UPDATE_CHECK: usize = 6;
 const UPDATE_POLL_INTERVAL_MS: u32 = 3_600_000;
 
@@ -121,10 +105,8 @@ struct AppState {
     anim_timer_on: bool,
     lyrics_timer_on: bool,
     progress_timer_on: bool,
-    caret_timer_on: bool,
     widget_tracking_mouse: bool,
     flyout_tracking_mouse: bool,
-    settings_tracking_mouse: bool,
     filter_enabled: bool,
     filter_mode: FilterMode,
     allowed_apps: Vec<String>,
@@ -132,7 +114,6 @@ struct AppState {
     discovered_apps: Vec<String>,
     language: AppLanguage,
     is_light_theme: bool,
-    win_accent_rgb: (f32, f32, f32),
     accent_rgb: Option<(f32, f32, f32)>,
 }
 
@@ -355,34 +336,7 @@ impl AppState {
                 triplet,
             );
         }
-        if self.settings_win.visible && (sync_layout || self.settings_win.is_animating()) {
-            need_anim |= self.render_settings(None);
-        }
         self.set_anim_timer(need_anim);
-    }
-
-    fn sync_caret_timer(&mut self) {
-        let enable = self.settings_win.visible
-            && self.settings_win.input_focused
-            && self.settings_win.window_active;
-        if enable == self.caret_timer_on {
-            return;
-        }
-        self.caret_timer_on = enable;
-        unsafe {
-            if enable {
-                self.settings_win.caret_visible = true;
-                let _ = SetTimer(self.settings_win.hwnd, TIMER_CARET, 530, None);
-            } else {
-                let _ = KillTimer(self.settings_win.hwnd, TIMER_CARET);
-            }
-        }
-    }
-
-    fn redraw_settings(&mut self) {
-        if self.render_settings(None) {
-            self.set_anim_timer(true);
-        }
     }
 
     fn active_filter_apps(&self) -> &[String] {
@@ -402,178 +356,113 @@ impl AppState {
         }
     }
 
-    fn render_settings(&mut self, hdc: Option<HDC>) -> bool {
-        if !self.settings_win.visible {
-            return false;
+    fn push_settings_state(&mut self) {
+        if !self.settings_win.is_ready() {
+            return;
         }
-        self.settings_win.render(
-            &self.ctx,
-            SettingsDrawParams {
-                show_lyrics: self.lyrics_enabled,
-                show_controls: self.controls_enabled,
-                position: self.widget.position,
-                language: self.language,
-                startup: settings::is_startup_enabled(),
-                filter_enabled: self.filter_enabled,
-                filter_mode: self.filter_mode,
-                allowed_apps: &self.allowed_apps,
-                blocked_apps: &self.blocked_apps,
-                discovered_apps: &self.discovered_apps,
-                is_light: self.is_light_theme,
-                accent_rgb: self.win_accent_rgb,
-                track_title: &self.track.title,
-                track_artist: &self.track.artist,
-                track_active: self.track.is_active,
-                update_status: &self.update_status,
-                last_update_check: self.last_update_check,
-            },
-            hdc,
-        )
+        self.settings_win.push_state(SettingsDrawParams {
+            show_lyrics: self.lyrics_enabled,
+            show_controls: self.controls_enabled,
+            position: self.widget.position,
+            language: self.language,
+            startup: settings::is_startup_enabled(),
+            filter_enabled: self.filter_enabled,
+            filter_mode: self.filter_mode,
+            allowed_apps: &self.allowed_apps,
+            blocked_apps: &self.blocked_apps,
+            discovered_apps: &self.discovered_apps,
+            is_light: self.is_light_theme,
+            track_title: &self.track.title,
+            track_artist: &self.track.artist,
+            track_active: self.track.is_active,
+            update_status: &self.update_status,
+            last_update_check: self.last_update_check,
+        });
     }
 
-    fn prepare_open_settings_window(&mut self) -> HWND {
+    fn prepare_open_settings_window(&mut self) {
         if self.flyout.visible {
             self.flyout.hide();
             self.set_progress_timer(false);
         }
-        self.settings_win.sync_initial_state(
-            self.lyrics_enabled,
-            self.controls_enabled,
-            settings::is_startup_enabled(),
-            self.widget.position,
-            self.filter_enabled,
-        );
-        self.settings_win.prepare_show_or_restore(true)
+        if self.settings_win.request_open() {
+            self.push_settings_state();
+        }
     }
 
-    fn handle_settings_action(&mut self, action: SettingsAction) -> Option<HWND> {
+    fn handle_settings_action(&mut self, action: SettingsAction) {
         match action {
-            SettingsAction::Minimize => {
-                self.settings_win.minimize();
-            }
-            SettingsAction::ToggleMaximize => {
-                self.settings_win.toggle_maximize();
+            SettingsAction::Ready => {
+                self.settings_win.mark_ready();
+                self.push_settings_state();
             }
             SettingsAction::Close => {
-                let hwnd = self.settings_win.prepare_hide();
-                self.sync_caret_timer();
-                return Some(hwnd);
-            }
-            SettingsAction::TogglePane => {
-                self.settings_win.toggle_pane();
-                self.redraw_settings();
+                self.settings_win.close_and_destroy();
             }
             SettingsAction::SelectTab(tab) => {
-                self.settings_win.trigger_tab(tab);
-                self.sync_caret_timer();
-                self.redraw_settings();
-            }
-            SettingsAction::ToggleDropdown(which) => {
-                self.settings_win.toggle_dropdown(which);
-                self.sync_caret_timer();
-                self.redraw_settings();
+                self.settings_win.active_tab = tab;
+                self.push_settings_state();
             }
             SettingsAction::ToggleLyrics => {
-                let prev = self.lyrics_enabled;
-                self.settings_win.trigger_lyrics(prev);
                 self.handle_menu_cmd(CMD_LYRICS);
-                self.redraw_settings();
+                self.push_settings_state();
             }
             SettingsAction::ToggleControls => {
-                let prev = self.controls_enabled;
-                self.settings_win.trigger_controls(prev);
                 self.handle_menu_cmd(CMD_CONTROLS);
-                self.redraw_settings();
+                self.push_settings_state();
             }
             SettingsAction::SetPosition(pos) => {
-                self.settings_win.close_dropdown();
                 if self.widget.position != pos {
-                    let prev_right = self.widget.position == WidgetPosition::Right;
-                    self.settings_win.trigger_position(prev_right);
                     let cmd = match pos {
                         WidgetPosition::Left => CMD_POS_LEFT,
                         WidgetPosition::Right => CMD_POS_RIGHT,
                     };
                     self.handle_menu_cmd(cmd);
                 }
-                self.redraw_settings();
+                self.push_settings_state();
             }
             SettingsAction::SetLanguage(lang) => {
-                self.settings_win.close_dropdown();
                 if self.language != lang {
                     self.language = lang;
                     settings::set_language(lang);
                     i18n::set_language_cache(lang);
                 }
-                self.redraw_settings();
+                self.push_settings_state();
             }
             SettingsAction::ToggleStartup => {
-                let prev = settings::is_startup_enabled();
-                self.settings_win.trigger_startup(prev);
                 self.handle_menu_cmd(CMD_STARTUP);
-                self.redraw_settings();
+                self.push_settings_state();
             }
             SettingsAction::ToggleFilterEnabled => {
-                let prev = self.filter_enabled;
-                self.filter_enabled = !prev;
+                self.filter_enabled = !self.filter_enabled;
                 settings::set_filter_enabled(self.filter_enabled);
-                self.settings_win.trigger_filter_enabled(prev);
-                self.settings_win.close_dropdown();
                 self.push_filter_to_smtc();
-                self.redraw_settings();
-            }
-            SettingsAction::ToggleFilterExpander => {
-                self.settings_win.close_dropdown();
-                self.settings_win.toggle_filter_expander();
-                self.redraw_settings();
+                self.push_settings_state();
             }
             SettingsAction::SetFilterMode(mode) => {
-                self.settings_win.close_dropdown();
                 if self.filter_mode != mode {
                     self.filter_mode = mode;
-                    self.settings_win.selected_active_app = None;
                     settings::set_filter_mode(mode);
                     self.push_filter_to_smtc();
                 }
-                self.redraw_settings();
+                self.push_settings_state();
             }
-            SettingsAction::SelectActiveApp(token) => {
-                self.settings_win.close_dropdown();
-                self.settings_win.selected_active_app = Some(token);
-                self.redraw_settings();
-            }
-            SettingsAction::AddSelectedActiveApp => {
-                if let Some(tok) = self.settings_win.selected_active_app.take() {
-                    let added = match self.filter_mode {
-                        FilterMode::Whitelist => {
-                            if !self.allowed_apps.contains(&tok) {
-                                self.allowed_apps.push(tok);
-                                settings::set_filter_apps(&self.allowed_apps);
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        FilterMode::Blacklist => {
-                            if !self.blocked_apps.contains(&tok) {
-                                self.blocked_apps.push(tok);
-                                settings::set_blocked_apps(&self.blocked_apps);
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                    };
-                    if added {
-                        self.push_filter_to_smtc();
-                        self.settings_win.show_toast(i18n::strings().toast_app_added);
-                    }
+            SettingsAction::AddActiveApp(tok) => {
+                if self.add_filter_app(tok) {
+                    self.push_filter_to_smtc();
+                    self.settings_win.show_toast(i18n::strings().toast_app_added);
                 }
-                self.redraw_settings();
+                self.push_settings_state();
+            }
+            SettingsAction::AddCustomApp(raw) => {
+                let tok = settings::normalize_manual_app(&raw, &self.discovered_apps);
+                if !tok.is_empty() && self.add_filter_app(tok) {
+                    self.push_filter_to_smtc();
+                    self.settings_win.show_toast(i18n::strings().toast_app_added);
+                }
+                self.push_settings_state();
             }
             SettingsAction::RemoveFilterApp(token) => {
-                self.settings_win.input_focused = false;
-                self.sync_caret_timer();
                 let removed = match self.filter_mode {
                     FilterMode::Whitelist => {
                         if let Some(pos) = self.allowed_apps.iter().position(|a| a == &token) {
@@ -598,50 +487,7 @@ impl AppState {
                     self.push_filter_to_smtc();
                     self.settings_win.show_toast(i18n::strings().toast_app_removed);
                 }
-                self.redraw_settings();
-            }
-            SettingsAction::FocusCustomInput => {
-                self.settings_win.input_focused = true;
-                self.sync_caret_timer();
-                self.redraw_settings();
-            }
-            SettingsAction::ClearCustomInput => {
-                self.settings_win.custom_input.clear();
-                self.settings_win.input_focused = true;
-                self.sync_caret_timer();
-                self.redraw_settings();
-            }
-            SettingsAction::AddCustomApp => {
-                let raw = self.settings_win.custom_input.trim().to_string();
-                let tok = settings::normalize_manual_app(&raw, &self.discovered_apps);
-                if !tok.is_empty() {
-                    let added = match self.filter_mode {
-                        FilterMode::Whitelist => {
-                            if !self.allowed_apps.contains(&tok) {
-                                self.allowed_apps.push(tok);
-                                settings::set_filter_apps(&self.allowed_apps);
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        FilterMode::Blacklist => {
-                            if !self.blocked_apps.contains(&tok) {
-                                self.blocked_apps.push(tok);
-                                settings::set_blocked_apps(&self.blocked_apps);
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                    };
-                    if added {
-                        self.push_filter_to_smtc();
-                        self.settings_win.show_toast(i18n::strings().toast_app_added);
-                    }
-                }
-                self.settings_win.custom_input.clear();
-                self.redraw_settings();
+                self.push_settings_state();
             }
             SettingsAction::CheckForUpdates => {
                 if self.preview_mode {
@@ -649,7 +495,7 @@ impl AppState {
                 } else if let Some(ref u) = self.updater {
                     u.check(true);
                 }
-                self.redraw_settings();
+                self.push_settings_state();
             }
             SettingsAction::InstallUpdate => {
                 if let UpdateStatus::Available(info) = self.update_status.clone() {
@@ -659,21 +505,41 @@ impl AppState {
                         }
                     }
                 }
-                self.redraw_settings();
+                self.push_settings_state();
             }
             SettingsAction::Refresh => {
                 self.handle_menu_cmd(CMD_REFRESH);
                 self.settings_win.show_toast(i18n::strings().toast_refreshed);
-                self.redraw_settings();
+                self.push_settings_state();
             }
             SettingsAction::Exit => {
-                let hwnd = self.settings_win.prepare_hide();
-                self.sync_caret_timer();
+                self.settings_win.close_and_destroy();
                 self.handle_menu_cmd(CMD_EXIT);
-                return Some(hwnd);
             }
         }
-        None
+    }
+
+    fn add_filter_app(&mut self, tok: String) -> bool {
+        match self.filter_mode {
+            FilterMode::Whitelist => {
+                if !self.allowed_apps.contains(&tok) {
+                    self.allowed_apps.push(tok);
+                    settings::set_filter_apps(&self.allowed_apps);
+                    true
+                } else {
+                    false
+                }
+            }
+            FilterMode::Blacklist => {
+                if !self.blocked_apps.contains(&tok) {
+                    self.blocked_apps.push(tok);
+                    settings::set_blocked_apps(&self.blocked_apps);
+                    true
+                } else {
+                    false
+                }
+            }
+        }
     }
 
     fn drain_events(&mut self) {
@@ -723,6 +589,7 @@ impl AppState {
 
                     self.set_lyrics_timer(self.is_lyrics_mode() && self.track.is_playing);
                     self.set_progress_timer(self.flyout.visible && self.track.is_playing);
+                    self.push_settings_state();
                     self.render_all();
                 }
                 AppEvent::TimelineChanged {
@@ -752,9 +619,7 @@ impl AppState {
                 }
                 AppEvent::SessionsDiscovered(tokens) => {
                     self.discovered_apps = tokens;
-                    if self.settings_win.visible {
-                        self.render_settings(None);
-                    }
+                    self.push_settings_state();
                 }
                 AppEvent::UpdateStatusChanged {
                     status,
@@ -776,9 +641,7 @@ impl AppState {
                         }
                     }
                     self.update_status = status;
-                    if self.settings_win.visible {
-                        self.redraw_settings();
-                    }
+                    self.push_settings_state();
                 }
                 AppEvent::UpdateReadyToRestart { exe_path } => {
                     self.pending_restart_exe = Some(exe_path);
@@ -790,9 +653,9 @@ impl AppState {
         }
     }
 
-    fn handle_context_cmd(&mut self, cmd: u32) -> Option<HWND> {
+    fn handle_context_cmd(&mut self, cmd: u32) {
         match cmd {
-            CMD_SETTINGS => Some(self.prepare_open_settings_window()),
+            CMD_SETTINGS => self.prepare_open_settings_window(),
             CMD_UPDATE => {
                 self.settings_win.active_tab = SettingsTab::About;
                 if let UpdateStatus::Available(info) = self.update_status.clone() {
@@ -806,11 +669,10 @@ impl AppState {
                         u.check(true);
                     }
                 }
-                Some(self.prepare_open_settings_window())
+                self.prepare_open_settings_window();
             }
             _ => {
                 self.handle_menu_cmd(cmd);
-                None
             }
         }
     }
@@ -1090,7 +952,7 @@ fn main() {
             CoUninitialize();
             return;
         };
-        let Ok(settings_win) = SettingsWindow::new(&ctx, settings_wndproc) else {
+        let Ok(settings_win) = SettingsWindow::new(settings_wndproc) else {
             drop(flyout);
             drop(widget);
             drop(ctx);
@@ -1164,7 +1026,6 @@ fn main() {
         } else {
             settings::is_system_light_theme()
         };
-        let win_accent_rgb = settings::get_windows_accent_color(is_light_theme);
         flyout.set_light_theme(is_light_theme);
         settings_win.set_light_theme(is_light_theme);
 
@@ -1197,10 +1058,8 @@ fn main() {
             anim_timer_on: false,
             lyrics_timer_on: false,
             progress_timer_on: false,
-            caret_timer_on: false,
             widget_tracking_mouse: false,
             flyout_tracking_mouse: false,
-            settings_tracking_mouse: false,
             filter_enabled,
             filter_mode,
             allowed_apps,
@@ -1208,7 +1067,6 @@ fn main() {
             discovered_apps: Vec::new(),
             language,
             is_light_theme,
-            win_accent_rgb,
             accent_rgb: None,
         };
 
@@ -1279,22 +1137,8 @@ fn main() {
                 if preview_right {
                     state.widget.position = WidgetPosition::Right;
                 }
-                state.settings_win.sync_initial_state(
-                    state.lyrics_enabled,
-                    state.controls_enabled,
-                    settings::is_startup_enabled(),
-                    state.widget.position,
-                    state.filter_enabled,
-                );
-                if preview_dropdown {
-                    state.settings_win.open_dropdown = if preview_settings_media {
-                        OpenDropdown::ActiveAppPicker
-                    } else {
-                        OpenDropdown::Position
-                    };
-                }
-                state.settings_win.show_or_restore(false);
-                state.render_settings(None);
+                let _ = preview_dropdown;
+                let _ = state.settings_win.request_open();
             }
             state.set_lyrics_timer(true);
             state.render_all();
@@ -1315,14 +1159,13 @@ fn main() {
         });
 
         if !preview_mode && !start_background && !after_update {
-            let init_hwnd = APP.with(|cell| {
-                cell.try_borrow_mut()
-                    .ok()
-                    .and_then(|mut b| b.as_mut().map(|s| s.prepare_open_settings_window()))
+            APP.with(|cell| {
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(s) = b.as_mut() {
+                        s.prepare_open_settings_window();
+                    }
+                }
             });
-            if let Some(shwnd) = init_hwnd {
-                present_settings_window(shwnd);
-            }
         }
 
         let mut msg = MSG::default();
@@ -1389,7 +1232,6 @@ unsafe extern "system" fn widget_wndproc(
                 .unwrap_or(UpdateStatus::Idle)
         });
         let cmd = show_context_menu(hwnd, &status);
-        let mut show_settings: Option<HWND> = None;
         APP.with(|cell| {
             if let Ok(mut borrow) = cell.try_borrow_mut() {
                 if let Some(app) = borrow.as_mut() {
@@ -1397,13 +1239,10 @@ unsafe extern "system" fn widget_wndproc(
                     if !cursor_inside_hwnd(hwnd) && app.widget.set_hovered(false) {
                         app.render_all();
                     }
-                    show_settings = app.handle_context_cmd(cmd);
+                    app.handle_context_cmd(cmd);
                 }
             }
         });
-        if let Some(shwnd) = show_settings {
-            present_settings_window(shwnd);
-        }
         return LRESULT(0);
     }
 
@@ -1432,9 +1271,9 @@ unsafe extern "system" fn widget_wndproc(
             }
             WM_SETTINGCHANGE => {
                 app.is_light_theme = settings::is_system_light_theme();
-                app.win_accent_rgb = settings::get_windows_accent_color(app.is_light_theme);
                 app.flyout.set_light_theme(app.is_light_theme);
                 app.settings_win.set_light_theme(app.is_light_theme);
+                app.push_settings_state();
                 app.render_all();
                 Some(LRESULT(0))
             }
@@ -1748,86 +1587,6 @@ unsafe extern "system" fn flyout_wndproc(
     handled.unwrap_or_else(|| default_wndproc(hwnd, msg, wparam, lparam))
 }
 
-unsafe fn maximized_work_area(hwnd: HWND, proposed: &RECT) -> Option<RECT> {
-    let mut mon = MonitorFromRect(proposed, MONITOR_DEFAULTTONEAREST);
-    if mon.is_invalid() {
-        mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-    }
-    let mut mi = MONITORINFO {
-        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    if !GetMonitorInfoW(mon, &mut mi).as_bool() {
-        return None;
-    }
-    let mut work = mi.rcWork;
-    if work == mi.rcMonitor {
-        let mut abd = APPBARDATA {
-            cbSize: std::mem::size_of::<APPBARDATA>() as u32,
-            ..Default::default()
-        };
-        let state = SHAppBarMessage(ABM_GETSTATE, &mut abd);
-        if (state & (ABS_AUTOHIDE as usize)) != 0
-            && SHAppBarMessage(ABM_GETTASKBARPOS, &mut abd) != 0
-        {
-            let tb_mon = MonitorFromRect(&abd.rc, MONITOR_DEFAULTTONEAREST);
-            if tb_mon == mon {
-                match abd.uEdge {
-                    ABE_TOP => work.top += 2,
-                    ABE_BOTTOM => work.bottom -= 2,
-                    ABE_LEFT => work.left += 2,
-                    ABE_RIGHT => work.right -= 2,
-                    _ => {}
-                }
-            }
-        }
-    }
-    Some(work)
-}
-
-unsafe fn present_settings_window(shwnd: HWND) {
-    let was_iconic = IsIconic(shwnd).as_bool();
-    let was_hidden = !IsWindowVisible(shwnd).as_bool();
-    let needs_backdrop_refresh = was_iconic || was_hidden;
-
-    if was_iconic {
-        let _ = ShowWindow(shwnd, SW_RESTORE);
-    } else if was_hidden {
-        let _ = ShowWindow(shwnd, SW_SHOW);
-    }
-    let _ = SetForegroundWindow(shwnd);
-
-    if needs_backdrop_refresh {
-        let is_light = APP.with(|cell| {
-            cell.try_borrow()
-                .ok()
-                .and_then(|b| b.as_ref().map(|a| a.is_light_theme))
-        });
-        if let Some(light) = is_light {
-            SettingsWindow::refresh_backdrop_hwnd(shwnd, light);
-        }
-    }
-
-    APP.with(|cell| {
-        if let Ok(mut borrow) = cell.try_borrow_mut() {
-            if let Some(app) = borrow.as_mut() {
-                let mut cr = RECT::default();
-                if GetClientRect(shwnd, &mut cr).is_ok() {
-                    let w = cr.right - cr.left;
-                    let h = cr.bottom - cr.top;
-                    if w > 0 && h > 0 {
-                        let dpi = GetDpiForWindow(shwnd) as f32;
-                        app.settings_win.resize(&app.ctx, w, h, dpi);
-                    }
-                }
-                app.sync_caret_timer();
-                app.redraw_settings();
-            }
-        }
-    });
-    let _ = InvalidateRect(shwnd, None, false);
-}
-
 unsafe extern "system" fn tray_wndproc(
     hwnd: HWND,
     msg: u32,
@@ -1844,21 +1603,16 @@ unsafe extern "system" fn tray_wndproc(
                 .unwrap_or(UpdateStatus::Idle)
         });
         let cmd = show_context_menu(hwnd, &status);
-        let mut show_settings: Option<HWND> = None;
         APP.with(|cell| {
             if let Ok(mut borrow) = cell.try_borrow_mut() {
                 if let Some(app) = borrow.as_mut() {
-                    show_settings = app.handle_context_cmd(cmd);
+                    app.handle_context_cmd(cmd);
                 }
             }
         });
-        if let Some(shwnd) = show_settings {
-            present_settings_window(shwnd);
-        }
         return LRESULT(0);
     }
 
-    let mut show_settings: Option<HWND> = None;
     let handled = APP.with(|cell| {
         let Ok(mut borrow) = cell.try_borrow_mut() else {
             return None;
@@ -1869,7 +1623,7 @@ unsafe extern "system" fn tray_wndproc(
 
         if msg == WM_TRAY_ICON {
             if TrayIcon::is_left_click(lparam) {
-                show_settings = Some(app.prepare_open_settings_window());
+                app.prepare_open_settings_window();
             }
             return Some(LRESULT(0));
         } else if let Some(ref t) = app.tray {
@@ -1881,10 +1635,6 @@ unsafe extern "system" fn tray_wndproc(
         None
     });
 
-    if let Some(shwnd) = show_settings {
-        present_settings_window(shwnd);
-    }
-
     handled.unwrap_or_else(|| default_wndproc(hwnd, msg, wparam, lparam))
 }
 
@@ -1895,302 +1645,54 @@ unsafe extern "system" fn settings_wndproc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
-        WM_NCCALCSIZE => {
-            if wparam.0 != 0 && IsZoomed(hwnd).as_bool() {
-                let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
-                if let Some(work) = maximized_work_area(hwnd, &params.rgrc[0]) {
-                    params.rgrc[0] = work;
-                }
-            }
-            return LRESULT(0);
-        }
         WM_APP_SHOW_SETTINGS => {
-            let shwnd = APP.with(|cell| {
-                cell.try_borrow_mut()
-                    .ok()
-                    .and_then(|mut b| b.as_mut().map(|a| a.prepare_open_settings_window()))
-            });
-            if let Some(h) = shwnd {
-                present_settings_window(h);
-            }
-            return LRESULT(0);
-        }
-        WM_NCPAINT | WM_SYNCPAINT | WM_NCUAHDRAWCAPTION | WM_NCUAHDRAWFRAME => return LRESULT(0),
-        WM_NCACTIVATE => {
-            if IsIconic(hwnd).as_bool() {
-                return default_wndproc(hwnd, msg, wparam, LPARAM(-1));
-            }
-            let _ = InvalidateRect(hwnd, None, false);
-            return LRESULT(1);
-        }
-        WM_NCHITTEST => {
-            let mut pt = POINT {
-                x: ((lparam.0 & 0xFFFF) as i16) as i32,
-                y: (((lparam.0 >> 16) & 0xFFFF) as i16) as i32,
-            };
-            let _ = ScreenToClient(hwnd, &mut pt);
-            let ht = APP
-                .with(|cell| {
-                    cell.try_borrow().ok().and_then(|b| {
-                        b.as_ref().map(|app| {
-                            let x = pt.x as f32 / app.settings_win.scale;
-                            let y = pt.y as f32 / app.settings_win.scale;
-                            app.settings_win.nc_hit_test(x, y)
-                        })
-                    })
-                })
-                .unwrap_or(HTCLIENT as isize);
-            return LRESULT(ht);
-        }
-        WM_ERASEBKGND => return LRESULT(1),
-        WM_GETMINMAXINFO => {
-            let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
-            let dpi = GetDpiForWindow(hwnd);
-            let s = (if dpi > 0 { dpi as f32 } else { 96.0 } / 96.0).max(0.5);
-            mmi.ptMinTrackSize.x = (settings_window::SETTINGS_MIN_W_DIP * s).round() as i32;
-            mmi.ptMinTrackSize.y = (settings_window::SETTINGS_MIN_H_DIP * s).round() as i32;
-            return LRESULT(0);
-        }
-        WM_DPICHANGED => {
-            let new_dpi = (wparam.0 & 0xFFFF) as f32;
-            let suggested = &*(lparam.0 as *const RECT);
-            let w = suggested.right - suggested.left;
-            let h = suggested.bottom - suggested.top;
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                suggested.left,
-                suggested.top,
-                w,
-                h,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
             APP.with(|cell| {
-                if let Ok(mut borrow) = cell.try_borrow_mut() {
-                    if let Some(app) = borrow.as_mut() {
-                        let mut cr = RECT::default();
-                        let (cw, ch) = if GetClientRect(hwnd, &mut cr).is_ok() {
-                            (cr.right - cr.left, cr.bottom - cr.top)
-                        } else {
-                            (w, h)
-                        };
-                        app.settings_win.resize(&app.ctx, cw, ch, new_dpi);
-                        app.redraw_settings();
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(a) = b.as_mut() {
+                        a.prepare_open_settings_window();
                     }
                 }
             });
+            return LRESULT(0);
+        }
+        WM_APP_WEBVIEW_MSG => {
+            let events = APP.with(|cell| {
+                cell.try_borrow_mut()
+                    .ok()
+                    .and_then(|mut b| b.as_mut().map(|a| a.settings_win.drain_events()))
+                    .unwrap_or_default()
+            });
+            for ev in events {
+                match ev {
+                    SettingsProcessEvent::Exited => {
+                        APP.with(|cell| {
+                            if let Ok(mut b) = cell.try_borrow_mut() {
+                                if let Some(app) = b.as_mut() {
+                                    app.settings_win.mark_exited();
+                                }
+                            }
+                        });
+                    }
+                    SettingsProcessEvent::Action(raw) => {
+                        let Some(action) = parse_js_action(&raw) else {
+                            continue;
+                        };
+                        APP.with(|cell| {
+                            if let Ok(mut b) = cell.try_borrow_mut() {
+                                if let Some(app) = b.as_mut() {
+                                    app.handle_settings_action(action);
+                                }
+                            }
+                        });
+                    }
+                }
+            }
             return LRESULT(0);
         }
         _ => {}
     }
 
-    let mut hide_hwnd: Option<HWND> = None;
-    let handled = APP.with(|cell| {
-        let Ok(mut borrow) = cell.try_borrow_mut() else {
-            return None;
-        };
-        let Some(app) = borrow.as_mut() else {
-            return None;
-        };
-
-        match msg {
-            WM_CLOSE => {
-                hide_hwnd = Some(app.settings_win.prepare_hide());
-                app.sync_caret_timer();
-                Some(LRESULT(0))
-            }
-            WM_ACTIVATE => {
-                let active = (wparam.0 & 0xFFFF) as u32 != WA_INACTIVE;
-                app.settings_win.set_active(active);
-                app.sync_caret_timer();
-                app.redraw_settings();
-                Some(LRESULT(0))
-            }
-            WM_TIMER => {
-                if wparam.0 == TIMER_CARET {
-                    app.settings_win.caret_visible = !app.settings_win.caret_visible;
-                    app.redraw_settings();
-                }
-                Some(LRESULT(0))
-            }
-            WM_MOUSEWHEEL => {
-                let delta = ((wparam.0 >> 16) as i16) as i32;
-                app.settings_win.handle_wheel(delta);
-                app.redraw_settings();
-                Some(LRESULT(0))
-            }
-            WM_SIZE => {
-                let w = (lparam.0 & 0xFFFF) as i32;
-                let h = ((lparam.0 >> 16) & 0xFFFF) as i32;
-                if w > 0 && h > 0 {
-                    let dpi = GetDpiForWindow(hwnd) as f32;
-                    app.settings_win.resize(&app.ctx, w, h, dpi);
-                    if app.render_settings(None) {
-                        app.set_anim_timer(true);
-                    }
-                }
-                Some(LRESULT(0))
-            }
-            WM_PAINT => {
-                let mut ps = PAINTSTRUCT::default();
-                let hdc = BeginPaint(hwnd, &mut ps);
-                let anim = app.render_settings(Some(hdc));
-                let _ = EndPaint(hwnd, &ps);
-                if anim {
-                    app.set_anim_timer(true);
-                }
-                Some(LRESULT(0))
-            }
-            WM_CHAR => {
-                if let Some(ch) = char::from_u32(wparam.0 as u32) {
-                    if app.settings_win.handle_char(ch) {
-                        app.render_settings(None);
-                        return Some(LRESULT(0));
-                    }
-                }
-                None
-            }
-            WM_KEYDOWN => {
-                if let Some(action) = app.settings_win.handle_key(wparam.0 as u16) {
-                    hide_hwnd = app.handle_settings_action(action);
-                    return Some(LRESULT(0));
-                }
-                app.render_settings(None);
-                Some(LRESULT(0))
-            }
-            WM_MOUSEMOVE => {
-                if !app.settings_tracking_mouse {
-                    let mut tme = TRACKMOUSEEVENT {
-                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE,
-                        hwndTrack: hwnd,
-                        dwHoverTime: 0,
-                    };
-                    let _ = TrackMouseEvent(&mut tme);
-                    app.settings_tracking_mouse = true;
-                }
-                let x = ((lparam.0 & 0xFFFF) as i16) as f32 / app.settings_win.scale;
-                let y = (((lparam.0 >> 16) & 0xFFFF) as i16) as f32 / app.settings_win.scale;
-                if app.settings_win.scrollbar_dragging {
-                    app.settings_win.update_scrollbar_drag(y);
-                    app.redraw_settings();
-                    return Some(LRESULT(0));
-                }
-                let sb_changed = app.settings_win.update_scrollbar_hover(x, y);
-                let hv_changed = app.settings_win.update_hover(
-                    x,
-                    y,
-                    app.filter_enabled,
-                    app.filter_mode,
-                    &app.discovered_apps,
-                    &app.allowed_apps,
-                    &app.blocked_apps,
-                    &app.update_status,
-                );
-                if sb_changed || hv_changed {
-                    app.redraw_settings();
-                }
-                Some(LRESULT(0))
-            }
-            WM_MOUSELEAVE => {
-                app.settings_tracking_mouse = false;
-                if app.settings_win.clear_hover() {
-                    app.redraw_settings();
-                }
-                Some(LRESULT(0))
-            }
-            WM_CAPTURECHANGED => {
-                if app.settings_win.end_scrollbar_drag() {
-                    app.redraw_settings();
-                }
-                Some(LRESULT(0))
-            }
-            WM_SETCURSOR => {
-                if (lparam.0 & 0xFFFF) as u32 == HTCLIENT {
-                    let id = if app.settings_win.scrollbar_hover
-                        || app.settings_win.scrollbar_dragging
-                    {
-                        IDC_HAND
-                    } else {
-                        match app.settings_win.hover_action.as_ref() {
-                            Some(SettingsAction::FocusCustomInput) => IDC_IBEAM,
-                            Some(a) if !a.is_caption_button() => IDC_HAND,
-                            _ => IDC_ARROW,
-                        }
-                    };
-                    if let Ok(cur) = LoadCursorW(None, id) {
-                        let _ = SetCursor(cur);
-                        return Some(LRESULT(1));
-                    }
-                }
-                None
-            }
-            WM_LBUTTONDOWN => {
-                let x = ((lparam.0 & 0xFFFF) as i16) as f32 / app.settings_win.scale;
-                let y = (((lparam.0 >> 16) & 0xFFFF) as i16) as f32 / app.settings_win.scale;
-                if app.settings_win.begin_scrollbar_drag(x, y) {
-                    let _ = SetCapture(hwnd);
-                    app.redraw_settings();
-                    return Some(LRESULT(0));
-                }
-                let hit = app.settings_win.hit_test(
-                    x,
-                    y,
-                    app.filter_enabled,
-                    app.filter_mode,
-                    &app.discovered_apps,
-                    &app.allowed_apps,
-                    &app.blocked_apps,
-                    &app.update_status,
-                );
-                if hit != Some(SettingsAction::FocusCustomInput)
-                    && hit != Some(SettingsAction::ClearCustomInput)
-                    && hit != Some(SettingsAction::AddCustomApp)
-                {
-                    app.settings_win.input_focused = false;
-                    app.sync_caret_timer();
-                }
-                app.settings_win.pressed_action = hit;
-                app.redraw_settings();
-                Some(LRESULT(0))
-            }
-            WM_LBUTTONUP => {
-                if app.settings_win.end_scrollbar_drag() {
-                    let _ = ReleaseCapture();
-                    app.redraw_settings();
-                    return Some(LRESULT(0));
-                }
-                let x = ((lparam.0 & 0xFFFF) as i16) as f32 / app.settings_win.scale;
-                let y = (((lparam.0 >> 16) & 0xFFFF) as i16) as f32 / app.settings_win.scale;
-                let pressed = app.settings_win.pressed_action.take();
-                if let Some(action) = app.settings_win.hit_test(
-                    x,
-                    y,
-                    app.filter_enabled,
-                    app.filter_mode,
-                    &app.discovered_apps,
-                    &app.allowed_apps,
-                    &app.blocked_apps,
-                    &app.update_status,
-                ) {
-                    if pressed.as_ref() == Some(&action) {
-                        hide_hwnd = app.handle_settings_action(action);
-                    }
-                }
-                if hide_hwnd.is_none() {
-                    app.redraw_settings();
-                }
-                Some(LRESULT(0))
-            }
-            _ => None,
-        }
-    });
-
-    if let Some(hhwnd) = hide_hwnd {
-        let _ = ShowWindow(hhwnd, SW_HIDE);
-    }
-
-    handled.unwrap_or_else(|| default_wndproc(hwnd, msg, wparam, lparam))
+    default_wndproc(hwnd, msg, wparam, lparam)
 }
 
 #[cfg(test)]

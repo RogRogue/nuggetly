@@ -1,4 +1,7 @@
 /target/
+/settings-ui/bin/
+/settings-ui/obj/
+/settings-ui/publish/
 **/*.rs.bk
 *.pdb
 *.log

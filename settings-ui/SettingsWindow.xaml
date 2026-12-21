@@ -1,0 +1,104 @@
+<ui:FluentWindow
+    x:Class="NuggetlySettings.SettingsWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+    xmlns:pages="clr-namespace:NuggetlySettings.Pages"
+    Title="Nuggetly"
+    Icon="Resources/Nuggetly.ico"
+    Width="880"
+    Height="660"
+    MinWidth="680"
+    MinHeight="480"
+    WindowStartupLocation="CenterScreen"
+    ExtendsContentIntoTitleBar="True"
+    WindowBackdropType="Mica"
+    WindowCornerPreference="Round"
+    TextOptions.TextRenderingMode="ClearType"
+    TextOptions.TextFormattingMode="Ideal"
+    Loaded="SettingsWindow_Loaded"
+    Closing="SettingsWindow_Closing">
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <ui:TitleBar
+            x:Name="TitleBar"
+            Title="Nuggetly"
+            Grid.Row="0"
+            Panel.ZIndex="2"
+            HorizontalContentAlignment="Center"
+            VerticalContentAlignment="Center">
+            <ui:TitleBar.Icon>
+                <ui:ImageIcon Source="Resources/Nuggetly.png" />
+            </ui:TitleBar.Icon>
+            <ui:TitleBar.Resources>
+                <Style TargetType="{x:Type ui:TitleBarButton}"
+                       BasedOn="{StaticResource {x:Type ui:TitleBarButton}}">
+                    <Setter Property="Height" Value="48" />
+                    <Setter Property="Width" Value="48" />
+                </Style>
+            </ui:TitleBar.Resources>
+        </ui:TitleBar>
+
+        <ui:NavigationView
+            x:Name="RootNavigation"
+            Grid.Row="1"
+            PaneDisplayMode="Left"
+            OpenPaneLength="230"
+            IsPaneToggleVisible="True"
+            IsBackButtonVisible="Collapsed"
+            IsTopSeparatorVisible="False"
+            IsFooterSeparatorVisible="True"
+            TransitionDuration="220"
+            FrameMargin="0"
+            Navigated="RootNavigation_Navigated">
+            <ui:NavigationView.MenuItems>
+                <ui:NavigationViewItem
+                    x:Name="NavGeneral"
+                    Content="General"
+                    Icon="{ui:SymbolIcon Settings24}"
+                    TargetPageType="{x:Type pages:GeneralPage}" />
+                <ui:NavigationViewItem
+                    x:Name="NavMedia"
+                    Content="Media Sources"
+                    Icon="{ui:SymbolIcon MusicNote224}"
+                    TargetPageType="{x:Type pages:MediaPage}" />
+                <ui:NavigationViewItem
+                    x:Name="NavAbout"
+                    Content="About"
+                    Icon="{ui:SymbolIcon Info24}"
+                    TargetPageType="{x:Type pages:AboutPage}" />
+            </ui:NavigationView.MenuItems>
+
+            <ui:NavigationView.FooterMenuItems>
+                <ui:NavigationViewItem
+                    x:Name="NavUpdate"
+                    Content="Check for updates"
+                    Icon="{ui:SymbolIcon ArrowDownload24}"
+                    PreviewMouseLeftButtonDown="NavUpdate_PreviewMouseLeftButtonDown" />
+                <ui:NavigationViewItem
+                    x:Name="NavRefresh"
+                    Content="Refresh position"
+                    Icon="{ui:SymbolIcon ArrowSync24}"
+                    PreviewMouseLeftButtonDown="NavRefresh_PreviewMouseLeftButtonDown" />
+                <ui:NavigationViewItem
+                    x:Name="NavExit"
+                    Content="Exit"
+                    Icon="{ui:SymbolIcon Power24}"
+                    PreviewMouseLeftButtonDown="NavExit_PreviewMouseLeftButtonDown" />
+            </ui:NavigationView.FooterMenuItems>
+        </ui:NavigationView>
+
+        <ui:SnackbarPresenter
+            x:Name="SnackbarHost"
+            Grid.Row="1"
+            Margin="16,0,16,16"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Bottom"
+            Panel.ZIndex="10" />
+    </Grid>
+</ui:FluentWindow>
