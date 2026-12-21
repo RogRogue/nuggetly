@@ -14,7 +14,7 @@ A lightweight Windows 11 taskbar media player with live synced lyrics.
 
 <br />
 
-<img src="docs/settings-general.png" alt="Nuggetly Settings" width="760" />
+<img src="docs/settings-mica.png" alt="Nuggetly Settings" width="760" />
 
 </div>
 
