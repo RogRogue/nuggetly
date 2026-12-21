@@ -638,6 +638,91 @@ fn is_velopack_installed() -> bool {
         .unwrap_or(false)
 }
 
+/// Seamless bridge for v1.1.0 / v1.2.0 single-exe users (or anyone who runs standalone `nuggetly.exe`
+/// without `nuggetly-settings.exe`): downloads and launches `Nuggetly-win-Setup.exe` so they migrate
+/// to the full Velopack installation while keeping all existing registry settings.
+pub fn run_velopack_bootstrap_if_needed(after_update: bool) -> bool {
+    if is_velopack_installed() {
+        return false;
+    }
+
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    if let Some(dir) = exe.parent() {
+        if dir.join("nuggetly-settings.exe").exists() {
+            return false;
+        }
+    }
+
+    // Preserve local `cargo run` / `target/release` developer runs unless explicitly migrating via `--after-update`.
+    if !after_update {
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        for cfg in ["Release", "Debug"] {
+            let dev_settings = manifest
+                .join("settings-ui")
+                .join("bin")
+                .join(cfg)
+                .join("net8.0-windows10.0.22000.0")
+                .join("nuggetly-settings.exe");
+            if dev_settings.exists() {
+                return false;
+            }
+        }
+    }
+
+    let Ok(body) = winhttp_get_github_json(GITHUB_API_HOST, GITHUB_LATEST_RELEASE_PATH) else {
+        return false;
+    };
+    let Ok(release) = serde_json::from_str::<GithubRelease>(&body) else {
+        return false;
+    };
+    let Some(setup_asset) = release
+        .assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case("Nuggetly-win-Setup.exe"))
+        .or_else(|| {
+            release
+                .assets
+                .iter()
+                .find(|a| a.name.to_ascii_lowercase().ends_with("-setup.exe"))
+        })
+    else {
+        return false;
+    };
+
+    let Some((host, _, _)) = split_https_url(&setup_asset.browser_download_url) else {
+        return false;
+    };
+    if !is_trusted_download_host(&host) {
+        return false;
+    }
+
+    let tmp_setup = std::env::temp_dir().join("Nuggetly-win-Setup.exe");
+    if winhttp_download_to_file(
+        &setup_asset.browser_download_url,
+        &tmp_setup,
+        setup_asset.size,
+        |_| {},
+    )
+    .is_err()
+    {
+        return false;
+    }
+
+    if settings::is_startup_enabled() {
+        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+            let new_exe = PathBuf::from(local_app_data)
+                .join("Nuggetly")
+                .join("current")
+                .join("nuggetly.exe");
+            settings::set_startup_path(&new_exe);
+        }
+    }
+
+    std::process::Command::new(&tmp_setup).spawn().is_ok()
+}
+
 #[derive(Clone)]
 pub struct UpdaterHandle {
     notify_hwnd_raw: usize,

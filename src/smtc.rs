@@ -101,8 +101,10 @@ impl SessionTracker {
     }
 
     fn is_desktop_spotify_aumid(aumid: &str) -> bool {
-        aumid.eq_ignore_ascii_case("Spotify.exe")
-            || aumid.to_lowercase().contains("spotifyab.spotifymusic")
+        let lower = aumid.trim().to_ascii_lowercase();
+        lower == "spotify.exe"
+            || lower.contains("spotifyab.spotifymusic")
+            || (lower.starts_with("chromium.") && !is_chromium_browser_running())
     }
 
     fn discover_sessions(&mut self) {
@@ -112,7 +114,8 @@ impl SessionTracker {
                 for i in 0..count {
                     if let Ok(s) = sessions.GetAt(i) {
                         if let Ok(aumid) = s.SourceAppUserModelId() {
-                            let tok = settings::aumid_to_token(&aumid.to_string_lossy());
+                            let eff = effective_aumid(&aumid.to_string_lossy());
+                            let tok = settings::aumid_to_token(&eff);
                             if !tok.is_empty() && !tokens.contains(&tok) {
                                 tokens.push(tok);
                             }
@@ -137,8 +140,9 @@ impl SessionTracker {
             if let Ok(s) = sessions.GetAt(i) {
                 if let Ok(aumid) = s.SourceAppUserModelId() {
                     let aumid_s = aumid.to_string_lossy();
+                    let eff = effective_aumid(&aumid_s);
                     if settings::matches_filter(
-                        &aumid_s,
+                        &eff,
                         self.filter_enabled,
                         self.filter_mode,
                         &self.filter_apps,
@@ -596,7 +600,37 @@ pub fn focus_spotify_window() {
     }
 }
 
+/// Maps CEF-generated `Chromium.<hash>` AUMIDs produced by classic Win32 desktop Spotify
+/// (`AppData\Roaming\Spotify\Spotify.exe`) to `"Spotify.exe"` when Spotify is running and
+/// standalone Chromium browser is not.
+pub(crate) fn resolve_aumid(raw: &str, spotify_running: bool, chromium_running: bool) -> &str {
+    if raw.trim().to_ascii_lowercase().starts_with("chromium.")
+        && spotify_running
+        && !chromium_running
+    {
+        "Spotify.exe"
+    } else {
+        raw
+    }
+}
+
+fn effective_aumid(raw: &str) -> String {
+    if raw.trim().to_ascii_lowercase().starts_with("chromium.") {
+        resolve_aumid(raw, is_spotify_process_running(), is_chromium_browser_running()).to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
+fn is_chromium_browser_running() -> bool {
+    !get_process_pids("chromium.exe").is_empty()
+}
+
 fn get_spotify_pids() -> Vec<u32> {
+    get_process_pids("Spotify.exe")
+}
+
+fn get_process_pids(target_exe: &str) -> Vec<u32> {
     let mut pids = Vec::new();
     unsafe {
         let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
@@ -614,7 +648,7 @@ fn get_spotify_pids() -> Vec<u32> {
                     .position(|&c| c == 0)
                     .unwrap_or(entry.szExeFile.len());
                 let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
-                if name.eq_ignore_ascii_case("Spotify.exe") {
+                if name.eq_ignore_ascii_case(target_exe) {
                     pids.push(entry.th32ProcessID);
                 }
                 if Process32NextW(snap, &mut entry).is_err() {
@@ -649,4 +683,23 @@ unsafe extern "system" fn enum_spotify_window(hwnd: HWND, lparam: LPARAM) -> BOO
         }
     }
     BOOL(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_desktop_spotify_cef_aumid() {
+        let cef = "Chromium.atuyy5x4sgu752b3snrv5qiodu";
+        assert_eq!(resolve_aumid(cef, true, false), "Spotify.exe");
+        assert_eq!(resolve_aumid(cef, false, false), cef);
+        assert_eq!(resolve_aumid(cef, true, true), cef);
+        assert_eq!(resolve_aumid("Chrome", true, false), "Chrome");
+        assert_eq!(resolve_aumid("MSEdge", true, false), "MSEdge");
+        assert_eq!(
+            resolve_aumid("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", false, false),
+            "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"
+        );
+    }
 }

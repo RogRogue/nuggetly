@@ -787,6 +787,37 @@ pub fn set_startup_enabled(enabled: bool) {
     }
 }
 
+pub fn set_startup_path(exe_path: &std::path::Path) {
+    unsafe {
+        let mut hkey = HKEY::default();
+        let subkey = to_wide_null(RUN_KEY);
+        if RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            0,
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut hkey,
+            None,
+        )
+        .is_err()
+        {
+            return;
+        }
+        let name = to_wide_null(RUN_VALUE);
+        let cmd = format!("\"{}\" --background", exe_path.to_string_lossy());
+        let wide = to_wide_null(&cmd);
+        let bytes = std::slice::from_raw_parts(
+            wide.as_ptr() as *const u8,
+            wide.len() * std::mem::size_of::<u16>(),
+        );
+        let _ = RegSetValueExW(hkey, PCWSTR(name.as_ptr()), 0, REG_SZ, Some(bytes));
+        let _ = RegCloseKey(hkey);
+    }
+}
+
 pub fn toggle_startup() -> bool {
     let next = !is_startup_enabled();
     set_startup_enabled(next);

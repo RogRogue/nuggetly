@@ -905,6 +905,10 @@ fn main() {
         || preview_settings
         || args.iter().any(|a| a.eq_ignore_ascii_case("--preview"));
 
+    if !preview_mode && updater::run_velopack_bootstrap_if_needed(after_update) {
+        return;
+    }
+
     let mutex_name = if preview_mode {
         "Global\\Nuggetly_Preview"
     } else {
