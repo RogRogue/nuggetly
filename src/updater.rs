@@ -377,16 +377,36 @@ fn fetch_latest_release() -> (UpdateStatus, Option<u64>) {
         return (UpdateStatus::UpToDate, Some(checked_at));
     }
 
-    let asset = release
-        .assets
-        .iter()
-        .find(|a| a.name.eq_ignore_ascii_case("nuggetly.exe"))
-        .or_else(|| {
-            release
-                .assets
-                .iter()
-                .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
-        });
+    let is_velo = is_velopack_installed();
+    let asset = if is_velo {
+        release
+            .assets
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case("Nuggetly-win-Setup.exe"))
+            .or_else(|| {
+                release
+                    .assets
+                    .iter()
+                    .find(|a| a.name.to_ascii_lowercase().ends_with("-setup.exe"))
+            })
+            .or_else(|| {
+                release
+                    .assets
+                    .iter()
+                    .find(|a| a.name.eq_ignore_ascii_case("nuggetly.exe"))
+            })
+    } else {
+        release
+            .assets
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case("nuggetly.exe"))
+            .or_else(|| {
+                release
+                    .assets
+                    .iter()
+                    .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
+            })
+    };
 
     let Some(asset) = asset else {
         return (UpdateStatus::Error(UpdateErrorKind::AssetNotFound), Some(checked_at));
@@ -608,6 +628,16 @@ fn install_downloaded_binary(new_path: &Path) -> Result<PathBuf, UpdateErrorKind
     Ok(exe_path)
 }
 
+fn is_velopack_installed() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    exe.parent()
+        .and_then(|p| p.parent())
+        .map(|root| root.join("Update.exe").exists())
+        .unwrap_or(false)
+}
+
 #[derive(Clone)]
 pub struct UpdaterHandle {
     notify_hwnd_raw: usize,
@@ -676,6 +706,57 @@ impl UpdaterHandle {
                 last_check_unix: None,
                 manual: true,
             });
+
+            // Velopack Setup path: upgrades both nuggetly.exe and nuggetly-settings.exe.
+            let is_setup = info.download_url.to_ascii_lowercase().ends_with("-setup.exe");
+            if is_setup {
+                let tmp_path = std::env::temp_dir().join("Nuggetly-Setup-update.exe");
+                let dl_res =
+                    winhttp_download_to_file(&info.download_url, &tmp_path, info.asset_size, |pct| {
+                        handle.emit(AppEvent::UpdateStatusChanged {
+                            status: UpdateStatus::Downloading {
+                                version: ver.clone(),
+                                percent: pct,
+                            },
+                            last_check_unix: None,
+                            manual: true,
+                        });
+                    });
+
+                if let Err(err) = dl_res {
+                    handle.busy.store(false, Ordering::SeqCst);
+                    handle.emit(AppEvent::UpdateStatusChanged {
+                        status: UpdateStatus::Error(err),
+                        last_check_unix: None,
+                        manual: true,
+                    });
+                    return;
+                }
+
+                handle.emit(AppEvent::UpdateStatusChanged {
+                    status: UpdateStatus::Installing {
+                        version: ver.clone(),
+                    },
+                    last_check_unix: None,
+                    manual: true,
+                });
+
+                let spawn_res = std::process::Command::new(&tmp_path).arg("--silent").spawn();
+                handle.busy.store(false, Ordering::SeqCst);
+                if spawn_res.is_ok() {
+                    unsafe {
+                        windows::Win32::UI::WindowsAndMessaging::PostQuitMessage(0);
+                    }
+                    std::process::exit(0);
+                } else {
+                    handle.emit(AppEvent::UpdateStatusChanged {
+                        status: UpdateStatus::Error(UpdateErrorKind::IoFailed),
+                        last_check_unix: None,
+                        manual: true,
+                    });
+                }
+                return;
+            }
 
             let Ok(exe_path) = std::env::current_exe() else {
                 handle.busy.store(false, Ordering::SeqCst);

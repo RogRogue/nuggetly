@@ -39,11 +39,16 @@ A lightweight Windows 11 taskbar media player with live synced lyrics.
 
 ## Install
 
-Requires **Windows 11 (64-bit)**, the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/8.0), and Spotify or another media app supported by Windows.
+Requires **Windows 11 (64-bit)** and Spotify or another media app supported by Windows.
 
-1. Download `nuggetly-v1.3.0-win-x64.zip` from [Releases](https://github.com/RogRogue/nuggetly/releases/latest).
-2. Extract `nuggetly.exe` and `nuggetly-settings.exe` into a folder you won't clear out (like `Documents\Nuggetly\`).
-3. Open `nuggetly.exe` and start playing a track. The bar shows up on your taskbar automatically.
+### Installer (Recommended)
+1. Download **`Nuggetly-win-Setup.exe`** from [Releases](https://github.com/RogRogue/nuggetly/releases/latest) and run it.
+2. Nuggetly installs in a couple of seconds, automatically sets up the `.NET 8 Desktop Runtime` if missing, and launches right away.
+
+### Portable
+1. Download **`Nuggetly-win-Portable.zip`** from [Releases](https://github.com/RogRogue/nuggetly/releases/latest).
+2. Extract it to a folder you won't clear out (like `Documents\Nuggetly\`) and open `nuggetly.exe`.
+   *(Requires the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/8.0).)*
 
 Click the tray icon anytime to open Settings, or right-click it for quick toggles and updates.
 
@@ -62,14 +67,13 @@ Nuggetly stays hidden until a matching media app starts playing. Play a song in 
 <details>
 <summary><b>How do I run it at startup?</b></summary>
 <br />
-Open Settings from the tray icon and turn on <b>Start with Windows</b>. Keep <code>nuggetly.exe</code> and <code>nuggetly-settings.exe</code> in the same folder so Windows can find them on sign-in.
+Open Settings from the tray icon and turn on <b>Start with Windows</b>.
 </details>
 
 <details>
 <summary><b>How do I remove it?</b></summary>
 <br />
-1. Turn off <b>Start with Windows</b> in Settings.<br />
-2. Click <b>Exit</b> in Settings or the tray menu.<br />
-3. Delete the extracted folder (<code>nuggetly.exe</code> and <code>nuggetly-settings.exe</code>).<br />
-4. Optional: delete cached lyrics at <code>%LOCALAPPDATA%\Nuggetly\lyrics-cache</code> and the registry key <code>HKCU\Software\Nuggetly</code>.
+<b>Installer:</b> Uninstall <b>Nuggetly</b> from Windows <b>Settings → Apps → Installed apps</b> (this also clears the startup entry).<br />
+<b>Portable:</b> Turn off <b>Start with Windows</b> in Settings, click <b>Exit</b>, and delete the extracted folder.<br />
+<i>Optional:</i> delete cached lyrics at <code>%LOCALAPPDATA%\Nuggetly\lyrics-cache</code> and the registry key <code>HKCU\Software\Nuggetly</code>.
 </details>

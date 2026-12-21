@@ -1,4 +1,5 @@
 /target/
+/dist/
 /settings-ui/bin/
 /settings-ui/obj/
 /settings-ui/publish/

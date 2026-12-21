@@ -857,6 +857,16 @@ fn find_next_non_empty(lines: &[LyricLine], start: usize) -> &str {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if let Some(first) = args.get(1) {
+        let lower = first.to_ascii_lowercase();
+        if lower == "--veloapp-uninstall" {
+            settings::set_startup_enabled(false);
+            return;
+        }
+        if lower.starts_with("--veloapp-") {
+            return;
+        }
+    }
     let preview_flyout = args.iter().any(|a| a.eq_ignore_ascii_case("--preview-flyout"));
     let preview_settings_media = args
         .iter()
