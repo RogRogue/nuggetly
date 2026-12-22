@@ -1,8 +1,8 @@
 using System.Windows;
 using System.Windows.Controls;
-using NuggetlySettings.Models;
+using NuggetySettings.Models;
 
-namespace NuggetlySettings.Pages;
+namespace NuggetySettings.Pages;
 
 public partial class GeneralPage : Page
 {
@@ -29,19 +29,19 @@ public partial class GeneralPage : Page
                 (TaskbarHeader, "section_taskbar", "Taskbar"),
                 (BehaviorHeader, "section_behavior", "System"),
                 (PositionTitle, "position", "Taskbar position"),
-                (PositionDesc, "position_desc", "Choose which side of the taskbar hosts Nuggetly."),
+                (PositionDesc, "position_desc", "Choose which side of the taskbar hosts Nuggety."),
                 (TaskbarTargetTitle, "taskbar_target", "Taskbar target"),
                 (TaskbarTargetDesc, "taskbar_target_desc", "Choose which monitors' taskbars host the widget."),
                 (CompactTaskbarTitle, "compact_taskbar", "Small taskbar mode"),
                 (CompactTaskbarDesc, "compact_taskbar_desc", "Automatically use a compact layout when the taskbar is in small mode."),
                 (LanguageTitle, "language", "Language"),
-                (LanguageDesc, "language_desc", "Select display language for Nuggetly."),
+                (LanguageDesc, "language_desc", "Select display language for Nuggety."),
                 (StartupTitle, "start_with_windows", "Start with Windows"),
-                (StartupDesc, "startup_desc", "Launch Nuggetly in the background when you sign in."),
+                (StartupDesc, "startup_desc", "Launch Nuggety in the background when you sign in."),
                 (HideFullscreenTitle, "hide_fullscreen", "Hide in fullscreen"),
                 (HideFullscreenDesc, "hide_fullscreen_desc", "Automatically hide the widget while a game or video is fullscreen."),
                 (ResetTitle, "reset_settings", "Reset to defaults"),
-                (ResetDesc, "reset_settings_desc", "Restores Nuggetly settings to factory defaults. The Start with Windows setting is not changed."));
+                (ResetDesc, "reset_settings_desc", "Restores Nuggety settings to factory defaults. The Start with Windows setting is not changed."));
             state.SetContent(
                 (PosLeftItem, "pos_left", "Left"),
                 (PosRightItem, "pos_right", "Right"),
@@ -146,8 +146,8 @@ public partial class GeneralPage : Page
                 Text = state.S(
                     "reset_confirm_msg",
                     isTr
-                        ? "Tüm Nuggetly ayarları varsayılan değerlere döndürülecek. Windows ile başlatma ayarı korunacak. Devam edilsin mi?"
-                        : "All Nuggetly settings will be restored to defaults. Start with Windows will be preserved. Continue?"),
+                        ? "Tüm Nuggety ayarları varsayılan değerlere döndürülecek. Windows ile başlatma ayarı korunacak. Devam edilsin mi?"
+                        : "All Nuggety settings will be restored to defaults. Start with Windows will be preserved. Continue?"),
                 TextWrapping = TextWrapping.Wrap,
                 FontSize = 13.5,
                 Opacity = 0.9,

@@ -1,13 +1,13 @@
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Input;
-using NuggetlySettings.Models;
-using NuggetlySettings.Pages;
+using NuggetySettings.Models;
+using NuggetySettings.Pages;
 using Wpf.Ui;
 using Wpf.Ui.Appearance;
 using Wpf.Ui.Controls;
 
-namespace NuggetlySettings;
+namespace NuggetySettings;
 
 public partial class SettingsWindow : FluentWindow
 {
@@ -97,7 +97,7 @@ public partial class SettingsWindow : FluentWindow
         if (!string.IsNullOrWhiteSpace(state.Toast))
         {
             _snackbarService.Show(
-                "Nuggetly",
+                "Nuggety",
                 state.Toast,
                 ControlAppearance.Secondary,
                 new SymbolIcon(SymbolRegular.Info24),

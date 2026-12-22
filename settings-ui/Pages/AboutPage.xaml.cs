@@ -1,14 +1,14 @@
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
-using NuggetlySettings.Models;
+using NuggetySettings.Models;
 
-namespace NuggetlySettings.Pages;
+namespace NuggetySettings.Pages;
 
 public partial class AboutPage : Page
 {
-    private const string RepoUrl = "https://github.com/RogRogue/nuggetly";
-    private const string IssuesUrl = "https://github.com/RogRogue/nuggetly/issues";
+    private const string RepoUrl = "https://github.com/RogRogue/nuggety";
+    private const string IssuesUrl = "https://github.com/RogRogue/nuggety/issues";
     private string _updateAction = "checkForUpdates";
 
     public AboutPage()
@@ -96,7 +96,7 @@ public partial class AboutPage : Page
 
             case "installing":
                 UpdateTitle.Text = state.S("update_title_installing", "Installing update...");
-                UpdateDesc.Text = state.S("update_desc_installing", "Restarting Nuggetly...");
+                UpdateDesc.Text = state.S("update_desc_installing", "Restarting Nuggety...");
                 UpdateBtn.Content = state.S("update_btn_install", "Install");
                 UpdateBtn.IsEnabled = false;
                 break;

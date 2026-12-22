@@ -22,7 +22,7 @@ use windows::Win32::Networking::WinHttp::{
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 const GITHUB_API_HOST: &str = "api.github.com";
-const GITHUB_LATEST_RELEASE_PATH: &str = "/repos/RogRogue/nuggetly/releases/latest";
+const GITHUB_LATEST_RELEASE_PATH: &str = "/repos/RogRogue/nuggety/releases/latest";
 pub const UPDATE_CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
 const MIN_BINARY_SIZE: u64 = 100_000;
 const MAX_BINARY_SIZE: u64 = 100 * 1024 * 1024;
@@ -31,7 +31,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const DETACHED_PROCESS: u32 = 0x0000_0008;
 
 /// Returns true when the pending restart executable is a Velopack Setup installer
-/// rather than the updated `nuggetly.exe` itself.
+/// rather than the updated `nuggety.exe` itself.
 pub fn is_setup_installer(exe_path: &Path) -> bool {
     exe_path
         .file_name()
@@ -43,21 +43,21 @@ pub fn is_setup_installer(exe_path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Resolves the installed `nuggetly.exe` path to relaunch after Setup completes.
+/// Resolves the installed `nuggety.exe` path to relaunch after Setup completes.
 pub fn resolve_relaunch_exe() -> Option<PathBuf> {
     if let Ok(curr) = std::env::current_exe() {
         return Some(curr);
     }
     std::env::var_os("LOCALAPPDATA").map(|la| {
         PathBuf::from(la)
-            .join("Nuggetly")
+            .join("Nuggety")
             .join("current")
-            .join("nuggetly.exe")
+            .join("nuggety.exe")
     })
 }
 
 /// Builds the raw `cmd.exe` argument string that waits briefly for the old process to exit,
-/// runs Setup silently to completion, cleans up the temp installer, and relaunches Nuggetly.
+/// runs Setup silently to completion, cleans up the temp installer, and relaunches Nuggety.
 pub fn build_setup_relaunch_raw_arg(
     setup_exe: &Path,
     args: &[String],
@@ -317,14 +317,14 @@ pub fn cleanup_old_binary(after_update: bool) {
     let attempts = if after_update { 15 } else { 1 };
     cleanup_one_old_file(&old_exe_path(&exe), attempts);
     if let Some(dir) = exe.parent() {
-        let settings_old = old_exe_path(&dir.join("nuggetly-settings.exe"));
+        let settings_old = old_exe_path(&dir.join("nuggety-settings.exe"));
         cleanup_one_old_file(&settings_old, attempts);
     }
 }
 
 fn winhttp_get_github_json(host: &str, path: &str) -> Result<String, UpdateErrorKind> {
     unsafe {
-        let ua = to_wide_null(concat!("Nuggetly/", env!("CARGO_PKG_VERSION")));
+        let ua = to_wide_null(concat!("Nuggety/", env!("CARGO_PKG_VERSION")));
         let h_session = WinHttpOpen(
             PCWSTR(ua.as_ptr()),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
@@ -470,7 +470,7 @@ fn fetch_latest_release() -> (UpdateStatus, Option<u64>) {
         release
             .assets
             .iter()
-            .find(|a| a.name.eq_ignore_ascii_case("Nuggetly-win-Setup.exe"))
+            .find(|a| a.name.eq_ignore_ascii_case("Nuggety-win-Setup.exe"))
             .or_else(|| {
                 release
                     .assets
@@ -481,13 +481,13 @@ fn fetch_latest_release() -> (UpdateStatus, Option<u64>) {
                 release
                     .assets
                     .iter()
-                    .find(|a| a.name.eq_ignore_ascii_case("nuggetly.exe"))
+                    .find(|a| a.name.eq_ignore_ascii_case("nuggety.exe"))
             })
     } else if is_portable {
         release
             .assets
             .iter()
-            .find(|a| a.name.eq_ignore_ascii_case("Nuggetly-win-Portable.zip"))
+            .find(|a| a.name.eq_ignore_ascii_case("Nuggety-win-Portable.zip"))
             .or_else(|| {
                 release
                     .assets
@@ -498,13 +498,13 @@ fn fetch_latest_release() -> (UpdateStatus, Option<u64>) {
                 release
                     .assets
                     .iter()
-                    .find(|a| a.name.eq_ignore_ascii_case("nuggetly.exe"))
+                    .find(|a| a.name.eq_ignore_ascii_case("nuggety.exe"))
             })
     } else {
         release
             .assets
             .iter()
-            .find(|a| a.name.eq_ignore_ascii_case("nuggetly.exe"))
+            .find(|a| a.name.eq_ignore_ascii_case("nuggety.exe"))
             .or_else(|| {
                 release
                     .assets
@@ -568,7 +568,7 @@ where
     }
 
     unsafe {
-        let ua = to_wide_null(concat!("Nuggetly/", env!("CARGO_PKG_VERSION")));
+        let ua = to_wide_null(concat!("Nuggety/", env!("CARGO_PKG_VERSION")));
         let h_session = WinHttpOpen(
             PCWSTR(ua.as_ptr()),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
@@ -760,7 +760,7 @@ fn install_portable_zip(zip_path: &Path) -> Result<PathBuf, UpdateErrorKind> {
     let exe_dir = exe_path.parent().ok_or(UpdateErrorKind::IoFailed)?;
 
     let extract_dir =
-        std::env::temp_dir().join(format!("nuggetly-portable-update-{}", std::process::id()));
+        std::env::temp_dir().join(format!("nuggety-portable-update-{}", std::process::id()));
     let _ = fs::remove_dir_all(&extract_dir);
     fs::create_dir_all(&extract_dir).map_err(|_| UpdateErrorKind::IoFailed)?;
 
@@ -781,8 +781,8 @@ fn install_portable_zip(zip_path: &Path) -> Result<PathBuf, UpdateErrorKind> {
     }
 
     let extracted_exe = [
-        extract_dir.join("current").join("nuggetly.exe"),
-        extract_dir.join("nuggetly.exe"),
+        extract_dir.join("current").join("nuggety.exe"),
+        extract_dir.join("nuggety.exe"),
     ]
     .into_iter()
     .find(|p| p.exists());
@@ -793,15 +793,15 @@ fn install_portable_zip(zip_path: &Path) -> Result<PathBuf, UpdateErrorKind> {
     };
 
     let extracted_settings = [
-        extract_dir.join("current").join("nuggetly-settings.exe"),
-        extract_dir.join("nuggetly-settings.exe"),
+        extract_dir.join("current").join("nuggety-settings.exe"),
+        extract_dir.join("nuggety-settings.exe"),
     ]
     .into_iter()
     .find(|p| p.exists());
 
-    // Update sidecar nuggetly-settings.exe first (same-volume stage -> atomic rename).
+    // Update sidecar nuggety-settings.exe first (same-volume stage -> atomic rename).
     if let Some(src_settings) = extracted_settings {
-        let target_settings = exe_dir.join("nuggetly-settings.exe");
+        let target_settings = exe_dir.join("nuggety-settings.exe");
         let staged_settings = temp_exe_path(&target_settings);
         if fs::copy(&src_settings, &staged_settings).is_err() {
             let _ = fs::remove_file(&staged_settings);
@@ -814,7 +814,7 @@ fn install_portable_zip(zip_path: &Path) -> Result<PathBuf, UpdateErrorKind> {
         }
     }
 
-    // Update nuggetly.exe via same-volume stage -> atomic rename.
+    // Update nuggety.exe via same-volume stage -> atomic rename.
     let staged_exe = temp_exe_path(&exe_path);
     if fs::copy(&src_exe, &staged_exe).is_err() {
         let _ = fs::remove_file(&staged_exe);
@@ -852,12 +852,12 @@ fn has_sidecar_settings() -> bool {
         return false;
     };
     exe.parent()
-        .map(|dir| dir.join("nuggetly-settings.exe").exists())
+        .map(|dir| dir.join("nuggety-settings.exe").exists())
         .unwrap_or(false)
 }
 
-/// Seamless bridge for v1.1.0 / v1.2.0 single-exe users (or anyone who runs standalone `nuggetly.exe`
-/// without `nuggetly-settings.exe`): downloads and launches `Nuggetly-win-Setup.exe` so they migrate
+/// Seamless bridge for v1.1.0 / v1.2.0 single-exe users (or anyone who runs standalone `nuggety.exe`
+/// without `nuggety-settings.exe`): downloads and launches `Nuggety-win-Setup.exe` so they migrate
 /// to the full Velopack installation while keeping all existing registry settings.
 pub fn run_velopack_bootstrap_if_needed(
     after_update: bool,
@@ -876,7 +876,7 @@ pub fn run_velopack_bootstrap_if_needed(
                 .join("bin")
                 .join(cfg)
                 .join("net8.0-windows10.0.22000.0")
-                .join("nuggetly-settings.exe");
+                .join("nuggety-settings.exe");
             if dev_settings.exists() {
                 return false;
             }
@@ -892,7 +892,7 @@ pub fn run_velopack_bootstrap_if_needed(
     let Some(setup_asset) = release
         .assets
         .iter()
-        .find(|a| a.name.eq_ignore_ascii_case("Nuggetly-win-Setup.exe"))
+        .find(|a| a.name.eq_ignore_ascii_case("Nuggety-win-Setup.exe"))
         .or_else(|| {
             release
                 .assets
@@ -910,7 +910,7 @@ pub fn run_velopack_bootstrap_if_needed(
         return false;
     }
 
-    let tmp_setup = std::env::temp_dir().join("Nuggetly-win-Setup.exe");
+    let tmp_setup = std::env::temp_dir().join("Nuggety-win-Setup.exe");
     if winhttp_download_to_file(
         &setup_asset.browser_download_url,
         &tmp_setup,
@@ -934,9 +934,9 @@ pub fn run_velopack_bootstrap_if_needed(
         if child.wait().map(|s| s.success()).unwrap_or(false) {
             if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
                 let new_exe = PathBuf::from(local_app_data)
-                    .join("Nuggetly")
+                    .join("Nuggety")
                     .join("current")
-                    .join("nuggetly.exe");
+                    .join("nuggety.exe");
                 if new_exe.exists() {
                     settings::set_startup_path(&new_exe);
                 }
@@ -1016,12 +1016,12 @@ impl UpdaterHandle {
                 manual: true,
             });
 
-            // Velopack Setup path: upgrades both nuggetly.exe and nuggetly-settings.exe.
+            // Velopack Setup path: upgrades both nuggety.exe and nuggety-settings.exe.
             let lower_url = info.download_url.to_ascii_lowercase();
             let is_setup = lower_url.ends_with("-setup.exe");
             let is_zip = lower_url.ends_with(".zip");
             if is_setup {
-                let tmp_path = std::env::temp_dir().join("Nuggetly-Setup-update.exe");
+                let tmp_path = std::env::temp_dir().join("Nuggety-Setup-update.exe");
                 let dl_res = winhttp_download_to_file(
                     &info.download_url,
                     &tmp_path,
@@ -1067,7 +1067,7 @@ impl UpdaterHandle {
             }
 
             if is_zip {
-                let tmp_zip = std::env::temp_dir().join("Nuggetly-Portable-update.zip");
+                let tmp_zip = std::env::temp_dir().join("Nuggety-Portable-update.zip");
                 let dl_res = winhttp_download_to_file(
                     &info.download_url,
                     &tmp_zip,
@@ -1215,14 +1215,14 @@ mod tests {
     fn url_splitting_and_trust() {
         assert!(split_https_url("http://github.com/a/b").is_none());
         let (h, p, path) = split_https_url(
-            "https://github.com/RogRogue/nuggetly/releases/download/v1.1.0/nuggetly.exe",
+            "https://github.com/RogRogue/nuggety/releases/download/v1.1.0/nuggety.exe",
         )
         .unwrap();
         assert_eq!(h, "github.com");
         assert_eq!(p, 443);
         assert_eq!(
             path,
-            "/RogRogue/nuggetly/releases/download/v1.1.0/nuggetly.exe"
+            "/RogRogue/nuggety/releases/download/v1.1.0/nuggety.exe"
         );
 
         assert!(is_trusted_download_host("github.com"));
@@ -1289,20 +1289,20 @@ mod tests {
 
     #[test]
     fn setup_relaunch_command_detection_and_format() {
-        let setup = Path::new(r"C:\Temp\Nuggetly-Setup-update.exe");
-        let app = Path::new(r"C:\Users\Demo\AppData\Local\Nuggetly\current\nuggetly.exe");
+        let setup = Path::new(r"C:\Temp\Nuggety-Setup-update.exe");
+        let app = Path::new(r"C:\Users\Demo\AppData\Local\Nuggety\current\nuggety.exe");
         assert!(is_setup_installer(setup));
         assert!(is_setup_installer(Path::new(
-            r"C:\Temp\Nuggetly-win-Setup.exe"
+            r"C:\Temp\Nuggety-win-Setup.exe"
         )));
         assert!(!is_setup_installer(app));
 
         let raw = build_setup_relaunch_raw_arg(setup, &["--silent".into()], app);
         assert!(raw.starts_with("/C \""));
-        assert!(raw.contains(r#""C:\Temp\Nuggetly-Setup-update.exe" --silent"#));
-        assert!(raw.contains(r#"del /f /q "C:\Temp\Nuggetly-Setup-update.exe""#));
+        assert!(raw.contains(r#""C:\Temp\Nuggety-Setup-update.exe" --silent"#));
+        assert!(raw.contains(r#"del /f /q "C:\Temp\Nuggety-Setup-update.exe""#));
         assert!(raw.contains(
-            r#"start "" "C:\Users\Demo\AppData\Local\Nuggetly\current\nuggetly.exe" --after-update"#
+            r#"start "" "C:\Users\Demo\AppData\Local\Nuggety\current\nuggety.exe" --after-update"#
         ));
     }
 }

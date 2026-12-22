@@ -1,10 +1,10 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using NuggetlySettings.Models;
+using NuggetySettings.Models;
 using Wpf.Ui.Controls;
 
-namespace NuggetlySettings.Pages;
+namespace NuggetySettings.Pages;
 
 public partial class MediaPage : Page
 {
@@ -29,7 +29,7 @@ public partial class MediaPage : Page
             state.SetText(
                 (PageTitle, "nav_media", "Media Sources"),
                 (EnableFilterTitle, "enable_filtering", "Enable app filtering"),
-                (EnableFilterDesc, "enable_filtering_desc", "Control which media apps Nuggetly tracks."),
+                (EnableFilterDesc, "enable_filtering_desc", "Control which media apps Nuggety tracks."),
                 (FilterModeTitle, "filter_mode", "Filter mode"),
                 (FilterModeDesc, "filter_mode_desc", "Allow only selected apps or block selected apps."));
             state.SetContent(
@@ -50,8 +50,8 @@ public partial class MediaPage : Page
                 ? state.S("allowed_apps_title", "Allowed apps")
                 : state.S("blocked_apps_title", "Blocked apps");
             AppsListDesc.Text = isWhitelist
-                ? state.S("allowed_apps_desc", "Only these apps appear in Nuggetly.")
-                : state.S("blocked_apps_desc", "These apps are ignored by Nuggetly.");
+                ? state.S("allowed_apps_desc", "Only these apps appear in Nuggety.")
+                : state.S("blocked_apps_desc", "These apps are ignored by Nuggety.");
             ManualLabel.Text = state.S("add_manually_label", "Add manually");
             CustomAppInput.PlaceholderText = isWhitelist
                 ? state.S("placeholder_spotify", "Spotify, Apple Music...")

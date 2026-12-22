@@ -50,7 +50,7 @@ use tray::{
 use updater::{start_updater_service, UpdateInfo, UpdateStatus, UpdaterHandle};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
-    CloseHandle, BOOL, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+    CloseHandle, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
@@ -71,8 +71,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow, GetMessageW,
     GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, KillTimer, LoadCursorW,
     PostMessageW, PostQuitMessage, SetCursor, SetTimer, SystemParametersInfoW, TranslateMessage,
-    HTCLIENT, IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MSG, SPI_GETCLIENTAREAANIMATION,
-    SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WM_ACTIVATE,
+    HTCLIENT, IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MSG, SPI_GETHIGHCONTRAST,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WM_ACTIVATE,
     WM_CAPTURECHANGED, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DPICHANGED_AFTERPARENT, WM_GETOBJECT,
     WM_IME_NOTIFY, WM_IME_SETCONTEXT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP,
     WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_RBUTTONUP, WM_SETCURSOR,
@@ -132,8 +132,6 @@ struct AppState {
     compact_taskbar_mode: CompactTaskbarMode,
     compact_single_line: bool,
     hide_fullscreen: bool,
-    animations_enabled: bool,
-    reduced_motion: bool,
     high_contrast: bool,
     position: WidgetPosition,
     allowed_apps: Vec<String>,
@@ -336,7 +334,7 @@ impl AppState {
         }
         self.bottom_timed_ms = Some(line_dur_ms);
 
-        if animate && !is_first && !self.reduced_motion {
+        if animate && !is_first && !self.appearance.reduced_motion {
             let now = Instant::now();
             for widget in self.widgets.iter_mut() {
                 widget.slide_anim_start = Some(now);
@@ -568,7 +566,7 @@ impl AppState {
                 self.bottom_timed_ms,
                 self.is_light_theme,
                 self.accent_rgb,
-                self.reduced_motion,
+                self.appearance.reduced_motion,
                 self.high_contrast,
             );
         }
@@ -601,7 +599,7 @@ impl AppState {
                 self.is_light_theme,
                 self.accent_rgb,
                 triplet,
-                self.reduced_motion,
+                self.appearance.reduced_motion,
                 self.high_contrast,
             );
         }
@@ -631,10 +629,12 @@ impl AppState {
         }
         let taskbar_status = self.current_taskbar_status();
         self.last_pushed_taskbar_status = Some((taskbar_status, i18n::is_turkish()));
+        let accent_rgb = self.accent_rgb;
         self.settings_win.push_state(SettingsDrawParams {
             show_lyrics: self.lyrics_enabled,
             show_controls: self.controls_enabled,
             show_cover: self.appearance.show_cover,
+            reduced_motion: self.appearance.reduced_motion,
             background_opacity: self.appearance.background_opacity,
             accent_source: self.appearance.accent_source,
             custom_accent_color: self.appearance.custom_accent_color,
@@ -652,6 +652,7 @@ impl AppState {
             blocked_apps: &self.blocked_apps,
             discovered_apps: &self.discovered_apps,
             is_light: self.is_light_theme,
+            accent_rgb,
             track_title: &self.track.title,
             track_artist: &self.track.artist,
             track_active: self.track.is_active,
@@ -697,6 +698,12 @@ impl AppState {
                 self.sync_widget_appearance();
                 self.refresh_widget_widths();
                 self.sync_widget_layout();
+                self.render_all();
+                self.push_settings_state();
+            }
+            SettingsAction::ToggleReducedMotion => {
+                self.appearance.reduced_motion = !self.appearance.reduced_motion;
+                settings::set_reduced_motion(self.appearance.reduced_motion);
                 self.render_all();
                 self.push_settings_state();
             }
@@ -1192,7 +1199,7 @@ impl AppState {
                 tray,
                 anchor_x,
                 has_strip,
-                !self.reduced_motion,
+                !self.appearance.reduced_motion,
             );
             self.set_progress_timer(self.track.is_playing);
             self.render_all();
@@ -1246,33 +1253,22 @@ fn widget_width_dip(
     }
 }
 
-/// Reads Windows animation and high-contrast accessibility settings.
-/// Failures fall back to animations enabled and high contrast off.
-fn read_system_accessibility() -> (bool, bool) {
+/// Reads the Windows high-contrast accessibility setting.
+/// Failures fall back to high contrast off.
+fn read_system_high_contrast() -> bool {
     unsafe {
-        let mut anim = BOOL(1);
-        let animations_enabled = SystemParametersInfoW(
-            SPI_GETCLIENTAREAANIMATION,
-            0,
-            Some(&mut anim as *mut BOOL as *mut std::ffi::c_void),
-            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-        )
-        .map(|_| anim.as_bool())
-        .unwrap_or(true);
-
         let mut hc = HIGHCONTRASTW {
             cbSize: std::mem::size_of::<HIGHCONTRASTW>() as u32,
             ..Default::default()
         };
-        let high_contrast = SystemParametersInfoW(
+        SystemParametersInfoW(
             SPI_GETHIGHCONTRAST,
             hc.cbSize,
             Some(&mut hc as *mut HIGHCONTRASTW as *mut std::ffi::c_void),
             SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
         )
         .map(|_| (hc.dwFlags.0 & HCF_HIGHCONTRASTON.0) != 0)
-        .unwrap_or(false);
-        (animations_enabled, high_contrast)
+        .unwrap_or(false)
     }
 }
 
@@ -1466,6 +1462,9 @@ fn main() {
     let preview_settings_about = args
         .iter()
         .any(|a| a.eq_ignore_ascii_case("--preview-settings-about"));
+    let preview_settings_appearance = args
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case("--preview-settings-appearance"));
     let preview_light = args
         .iter()
         .any(|a| a.eq_ignore_ascii_case("--preview-light"));
@@ -1499,6 +1498,7 @@ fn main() {
     let start_background = args.iter().any(|a| a.eq_ignore_ascii_case("--background"));
     let preview_settings = preview_settings_media
         || preview_settings_about
+        || preview_settings_appearance
         || args
             .iter()
             .any(|a| a.eq_ignore_ascii_case("--preview-settings"));
@@ -1507,9 +1507,9 @@ fn main() {
         || args.iter().any(|a| a.eq_ignore_ascii_case("--preview"));
 
     let mutex_name = if preview_mode {
-        "Global\\Nuggetly_Preview"
+        "Global\\Nuggety_Preview"
     } else {
-        "Global\\Nuggetly_SingleInstance"
+        "Global\\Nuggety_SingleInstance"
     };
 
     unsafe {
@@ -1531,7 +1531,7 @@ fn main() {
         }
         if mutex_handle.is_none() {
             if !after_update && !start_background && !preview_mode {
-                let cls = to_wide_null("NuggetlySettings");
+                let cls = to_wide_null("NuggetySettings");
                 if let Ok(existing) = FindWindowW(PCWSTR(cls.as_ptr()), PCWSTR::null()) {
                     if !existing.0.is_null() {
                         let _ = PostMessageW(existing, WM_APP_SHOW_SETTINGS, WPARAM(0), LPARAM(0));
@@ -1634,10 +1634,10 @@ fn main() {
                 version: "1.1.0".into(),
                 tag_name: "v1.1.0".into(),
                 download_url:
-                    "https://github.com/RogRogue/nuggetly/releases/download/v1.1.0/nuggetly.exe"
+                    "https://github.com/RogRogue/nuggety/releases/download/v1.1.0/nuggety.exe"
                         .into(),
                 asset_size: 925_000,
-                html_url: "https://github.com/RogRogue/nuggetly/releases/tag/v1.1.0".into(),
+                html_url: "https://github.com/RogRogue/nuggety/releases/tag/v1.1.0".into(),
             })
         } else if preview_mode {
             UpdateStatus::UpToDate
@@ -1664,14 +1664,10 @@ fn main() {
         if preview_mode && preview_no_cover {
             appearance.show_cover = false;
         }
-        let (sys_animations, sys_high_contrast) = read_system_accessibility();
-        let animations_enabled = if preview_reduced_motion {
-            false
-        } else {
-            sys_animations
-        };
-        let reduced_motion = !animations_enabled;
-        let high_contrast = preview_high_contrast || sys_high_contrast;
+        if preview_reduced_motion {
+            appearance.reduced_motion = true;
+        }
+        let high_contrast = preview_high_contrast || read_system_high_contrast();
 
         let mut state = AppState {
             ctx,
@@ -1711,8 +1707,6 @@ fn main() {
             compact_taskbar_mode: settings::get_compact_taskbar_mode(),
             compact_single_line,
             hide_fullscreen,
-            animations_enabled,
-            reduced_motion,
             high_contrast,
             position,
             allowed_apps,
@@ -1781,7 +1775,9 @@ fn main() {
                 }
             }
             if preview_settings {
-                state.settings_win.active_tab = if preview_settings_media {
+                state.settings_win.active_tab = if preview_settings_appearance {
+                    SettingsTab::Appearance
+                } else if preview_settings_media {
                     SettingsTab::Media
                 } else if preview_settings_about {
                     SettingsTab::About

@@ -6,9 +6,9 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
-    <AssemblyName>nuggetly-settings</AssemblyName>
-    <RootNamespace>NuggetlySettings</RootNamespace>
-    <ApplicationIcon>Resources\Nuggetly.ico</ApplicationIcon>
+    <AssemblyName>nuggety-settings</AssemblyName>
+    <RootNamespace>NuggetySettings</RootNamespace>
+    <ApplicationIcon>Resources\Nuggety.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
@@ -16,8 +16,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Resource Include="Resources\Nuggetly.ico" />
-    <Resource Include="Resources\Nuggetly.png" />
+    <Resource Include="Resources\Nuggety.ico" />
+    <Resource Include="Resources\Nuggety.png" />
+    <Resource Include="Resources\preview-cover.jpg" />
   </ItemGroup>
 
 </Project>

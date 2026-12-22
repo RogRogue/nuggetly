@@ -1,5 +1,5 @@
 <Page
-    x:Class="NuggetlySettings.Pages.MediaPage"
+    x:Class="NuggetySettings.Pages.MediaPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
@@ -17,7 +17,7 @@
                 <ui:CardControl.Header>
                     <StackPanel>
                         <TextBlock x:Name="EnableFilterTitle" Text="Enable app filtering" FontSize="14" />
-                        <TextBlock x:Name="EnableFilterDesc" Text="Control which media apps Nuggetly tracks." FontSize="12" Opacity="0.65" TextWrapping="Wrap" />
+                        <TextBlock x:Name="EnableFilterDesc" Text="Control which media apps Nuggety tracks." FontSize="12" Opacity="0.65" TextWrapping="Wrap" />
                     </StackPanel>
                 </ui:CardControl.Header>
                 <ui:ToggleSwitch x:Name="FilterToggle" Checked="FilterToggle_Toggled" Unchecked="FilterToggle_Toggled" />

@@ -1,7 +1,7 @@
 using System.Windows.Controls;
-using NuggetlySettings.Models;
+using NuggetySettings.Models;
 
-namespace NuggetlySettings;
+namespace NuggetySettings;
 
 /// <summary>
 /// Applies localized strings from the pushed settings state to XAML elements in bulk.

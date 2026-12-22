@@ -80,7 +80,7 @@ pub fn start_lyrics_service(notify_hwnd: HWND, event_tx: Sender<AppEvent>) -> Ly
         .name("lyrics-worker".into())
         .spawn(move || {
             let cache_dir = std::env::var_os("LOCALAPPDATA")
-                .map(|p| PathBuf::from(p).join("Nuggetly").join("lyrics-cache"));
+                .map(|p| PathBuf::from(p).join("Nuggety").join("lyrics-cache"));
             let mut not_found = HashSet::<String>::new();
 
             while let Ok(req) = rx.recv() {
@@ -258,7 +258,7 @@ fn fetch_search_fallback(title: &str, artist: &str, duration_ms: i64) -> FetchOu
 
 fn winhttp_get_https(host: &str, path: &str) -> FetchOutcome {
     unsafe {
-        let ua = to_wide_null(concat!("Nuggetly/", env!("CARGO_PKG_VERSION")));
+        let ua = to_wide_null(concat!("Nuggety/", env!("CARGO_PKG_VERSION")));
         let h_session = WinHttpOpen(
             PCWSTR(ua.as_ptr()),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,

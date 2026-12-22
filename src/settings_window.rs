@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const SETTINGS_EXE_NAME: &str = "nuggetly-settings.exe";
+const SETTINGS_EXE_NAME: &str = "nuggety-settings.exe";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SettingsTab {
@@ -60,6 +60,7 @@ pub enum SettingsAction {
     ToggleLyrics,
     ToggleControls,
     ToggleShowCover,
+    ToggleReducedMotion,
     SetBackgroundOpacity(u32),
     SetAccentSource(AccentSource),
     SetAccentColor(u32),
@@ -107,6 +108,7 @@ pub fn parse_settings_action(raw: &str) -> Option<SettingsAction> {
         "toggleLyrics" => Some(SettingsAction::ToggleLyrics),
         "toggleControls" => Some(SettingsAction::ToggleControls),
         "toggleShowCover" => Some(SettingsAction::ToggleShowCover),
+        "toggleReducedMotion" => Some(SettingsAction::ToggleReducedMotion),
         "setBackgroundOpacity" => match msg.value {
             Some(v) if (0..=100).contains(&v) => {
                 Some(SettingsAction::SetBackgroundOpacity(v as u32))
@@ -182,6 +184,16 @@ pub struct TaskbarStatusSnapshot {
     pub widget_count: usize,
 }
 
+fn rgb_to_hex(rgb: (f32, f32, f32)) -> String {
+    let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!(
+        "#{:02X}{:02X}{:02X}",
+        channel(rgb.0),
+        channel(rgb.1),
+        channel(rgb.2)
+    )
+}
+
 pub fn format_taskbar_status_text(status: TaskbarStatusSnapshot, s: &i18n::Strings) -> String {
     if status.widget_count == 0 {
         return s.taskbar_status_none.to_string();
@@ -216,6 +228,7 @@ pub struct SettingsDrawParams<'a> {
     pub show_lyrics: bool,
     pub show_controls: bool,
     pub show_cover: bool,
+    pub reduced_motion: bool,
     pub background_opacity: u32,
     pub accent_source: AccentSource,
     pub custom_accent_color: u32,
@@ -233,6 +246,7 @@ pub struct SettingsDrawParams<'a> {
     pub blocked_apps: &'a [String],
     pub discovered_apps: &'a [String],
     pub is_light: bool,
+    pub accent_rgb: Option<(f32, f32, f32)>,
     pub track_title: &'a str,
     pub track_artist: &'a str,
     pub track_active: bool,
@@ -246,7 +260,7 @@ pub enum SettingsProcessEvent {
 }
 
 pub struct SettingsWindow {
-    /// Hidden message-only IPC window keeping class `"NuggetlySettings"` for single-instance launches.
+    /// Hidden message-only IPC window keeping class `"NuggetySettings"` for single-instance launches.
     pub hwnd: HWND,
     pub visible: bool,
     pub active_tab: SettingsTab,
@@ -264,7 +278,7 @@ impl SettingsWindow {
     ) -> windows::core::Result<Self> {
         unsafe {
             let hinst = GetModuleHandleW(None)?;
-            let class_name = to_wide_null("NuggetlySettings");
+            let class_name = to_wide_null("NuggetySettings");
             let wc = WNDCLASSW {
                 lpfnWndProc: Some(wndproc),
                 hInstance: hinst.into(),
@@ -276,7 +290,7 @@ impl SettingsWindow {
             let hwnd = CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 PCWSTR(class_name.as_ptr()),
-                PCWSTR(to_wide_null("Nuggetly").as_ptr()),
+                PCWSTR(to_wide_null("Nuggety").as_ptr()),
                 WS_OVERLAPPED,
                 0,
                 0,
@@ -307,7 +321,7 @@ impl SettingsWindow {
         // Theme is synced via push_state JSON to WPF-UI ApplicationThemeManager.
     }
 
-    /// Spawns `nuggetly-settings.exe` lazily or brings the existing window to front.
+    /// Spawns `nuggety-settings.exe` lazily or brings the existing window to front.
     /// Returns `true` if already running and caller should push fresh state immediately.
     pub fn request_open(&mut self) -> bool {
         if let Some(ref mut child) = self.child {
@@ -463,6 +477,8 @@ impl SettingsWindow {
             ("show_controls", s.show_controls),
             ("show_cover", s.show_cover),
             ("show_cover_desc", s.show_cover_desc),
+            ("reduced_motion", s.reduced_motion),
+            ("reduced_motion_desc", s.reduced_motion_desc),
             ("background_opacity", s.background_opacity),
             ("background_opacity_desc", s.background_opacity_desc),
             ("accent_color", s.accent_color),
@@ -508,8 +524,12 @@ impl SettingsWindow {
             ("section_style", s.section_style),
             ("accent_presets", s.accent_presets),
             ("section_behavior", s.section_behavior),
+            ("preview_label", s.preview_label),
             ("preview_lyrics_on", s.preview_lyrics_on),
             ("preview_lyrics_off", s.preview_lyrics_off),
+            ("preview_sample_title", s.preview_sample_title),
+            ("preview_sample_artist", s.preview_sample_artist),
+            ("preview_sample_lyric", s.preview_sample_lyric),
             ("enable_filtering", s.enable_filtering),
             ("enable_filtering_desc", s.enable_filtering_desc),
             ("filter_mode", s.filter_mode),
@@ -565,6 +585,7 @@ impl SettingsWindow {
         }
 
         let status_text = format_taskbar_status_text(p.taskbar_status, s);
+        let accent_hex = p.accent_rgb.map(rgb_to_hex);
         let payload = json!({
             "type": "state",
             "tab": self.active_tab.as_str(),
@@ -573,9 +594,11 @@ impl SettingsWindow {
             "showLyrics": p.show_lyrics,
             "showControls": p.show_controls,
             "showCover": p.show_cover,
+            "reducedMotion": p.reduced_motion,
             "backgroundOpacity": p.background_opacity.min(100),
             "accentSource": p.accent_source.as_str(),
             "accentColor": colorref_to_hex(p.custom_accent_color),
+            "accentHex": accent_hex,
             "position": match p.position { WidgetPosition::Left => "left", WidgetPosition::Right => "right" },
             "taskbarTarget": match p.taskbar_target {
                 TaskbarTarget::Primary => "primary",
@@ -757,6 +780,10 @@ mod tests {
             Some(SettingsAction::ToggleShowCover)
         );
         assert_eq!(
+            parse_settings_action(r#"{"type":"toggleReducedMotion"}"#),
+            Some(SettingsAction::ToggleReducedMotion)
+        );
+        assert_eq!(
             parse_settings_action(r#"{"type":"setBackgroundOpacity","value":0}"#),
             Some(SettingsAction::SetBackgroundOpacity(0))
         );
@@ -831,5 +858,11 @@ mod tests {
         assert_eq!(parse_settings_action(r#"{"type":"drag"}"#), None);
         assert_eq!(parse_settings_action(r#"{"type":"unknown"}"#), None);
         assert_eq!(parse_settings_action("not json"), None);
+    }
+
+    #[test]
+    fn rgb_hex_formatting() {
+        assert_eq!(rgb_to_hex((1.0, 0.0, 0.5)), "#FF0080");
+        assert_eq!(rgb_to_hex((-0.2, 1.4, 0.0)), "#00FF00");
     }
 }

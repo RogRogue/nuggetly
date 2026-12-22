@@ -6,10 +6,11 @@ use windows::Win32::System::Registry::{
     REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE,
 };
 
-const SETTINGS_KEY: &str = "Software\\Nuggetly";
+const SETTINGS_KEY: &str = "Software\\Nuggety";
 const SHOW_LYRICS_VALUE: &str = "ShowLyrics";
 const SHOW_CONTROLS_VALUE: &str = "ShowControls";
 const SHOW_COVER_VALUE: &str = "ShowCover";
+const REDUCED_MOTION_VALUE: &str = "ReducedMotion";
 const BACKGROUND_OPACITY_VALUE: &str = "BackgroundOpacity";
 const ACCENT_SOURCE_VALUE: &str = "AccentSource";
 const CUSTOM_ACCENT_COLOR_VALUE: &str = "CustomAccentColor";
@@ -31,7 +32,7 @@ const ACCENT_PALETTE_VALUE: &str = "AccentPalette";
 const DWM_KEY: &str = "Software\\Microsoft\\Windows\\DWM";
 const DWM_ACCENT_VALUE: &str = "AccentColor";
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-const RUN_VALUE: &str = "Nuggetly";
+const RUN_VALUE: &str = "Nuggety";
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum AppLanguage {
@@ -431,6 +432,7 @@ impl AccentSource {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct AppearanceSettings {
     pub show_cover: bool,
+    pub reduced_motion: bool,
     pub background_opacity: u32,
     pub accent_source: AccentSource,
     pub custom_accent_color: u32,
@@ -440,6 +442,7 @@ impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             show_cover: true,
+            reduced_motion: false,
             background_opacity: 0,
             accent_source: AccentSource::Cover,
             custom_accent_color: DEFAULT_CUSTOM_ACCENT_COLORREF,
@@ -647,6 +650,16 @@ pub fn set_show_cover(enabled: bool) {
     write_dword(SHOW_COVER_VALUE, if enabled { 1 } else { 0 });
 }
 
+pub fn get_reduced_motion() -> bool {
+    read_dword(REDUCED_MOTION_VALUE)
+        .map(|v| v != 0)
+        .unwrap_or(false)
+}
+
+pub fn set_reduced_motion(enabled: bool) {
+    write_dword(REDUCED_MOTION_VALUE, if enabled { 1 } else { 0 });
+}
+
 pub fn get_background_opacity() -> u32 {
     read_dword(BACKGROUND_OPACITY_VALUE)
         .map(|v| v.min(100))
@@ -680,13 +693,14 @@ pub fn set_custom_accent_color(colorref: u32) {
 pub fn get_appearance_settings() -> AppearanceSettings {
     AppearanceSettings {
         show_cover: get_show_cover(),
+        reduced_motion: get_reduced_motion(),
         background_opacity: get_background_opacity(),
         accent_source: get_accent_source(),
         custom_accent_color: get_custom_accent_color(),
     }
 }
 
-/// Deletes all values under `HKCU\Software\Nuggetly` except `LastUpdateCheck`.
+/// Deletes all values under `HKCU\Software\Nuggety` except `LastUpdateCheck`.
 /// Does not delete the key itself and never touches the Windows startup entry.
 pub fn reset_all_settings() {
     unsafe {
@@ -787,8 +801,8 @@ pub fn set_startup_path(exe_path: &std::path::Path) {
     write_string(RUN_KEY, RUN_VALUE, &cmd);
 }
 
-/// Ensures an existing legacy `Run\Nuggetly` entry includes `--background` so
-/// Windows sign-in launches Nuggetly silently in the tray without opening Settings.
+/// Ensures an existing legacy `Run\Nuggety` entry includes `--background` so
+/// Windows sign-in launches Nuggety silently in the tray without opening Settings.
 pub fn ensure_startup_has_background_flag() {
     let Some(current) = read_string(RUN_KEY, RUN_VALUE) else {
         return;
@@ -955,6 +969,7 @@ mod tests {
     fn appearance_defaults_and_accent_source() {
         let def = AppearanceSettings::default();
         assert!(def.show_cover);
+        assert!(!def.reduced_motion);
         assert_eq!(def.background_opacity, 0);
         assert_eq!(def.accent_source, AccentSource::Cover);
         assert_eq!(def.custom_accent_color, DEFAULT_CUSTOM_ACCENT_COLORREF);

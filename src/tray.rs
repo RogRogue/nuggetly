@@ -45,7 +45,7 @@ impl TrayIcon {
     ) -> windows::core::Result<Self> {
         unsafe {
             let hinst = windows::Win32::System::LibraryLoader::GetModuleHandleW(None)?;
-            let class_name = to_wide_null("NuggetlyTray");
+            let class_name = to_wide_null("NuggetyTray");
             let wc = WNDCLASSW {
                 lpfnWndProc: Some(wndproc),
                 hInstance: hinst.into(),
@@ -83,7 +83,7 @@ impl TrayIcon {
                 hIcon: hicon,
                 ..Default::default()
             };
-            let tip = "Nuggetly";
+            let tip = "Nuggety";
             for (i, u) in tip.encode_utf16().take(127).enumerate() {
                 nid.szTip[i] = u;
             }

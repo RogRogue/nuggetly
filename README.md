@@ -1,20 +1,20 @@
 <div align="center">
 
-<img src="docs/icon.png" alt="Nuggetly icon" width="88" height="88" />
+<img src="docs/icon.png" alt="Nuggety icon" width="88" height="88" />
 
-# Nuggetly
+# Nuggety
 
 A lightweight Windows 11 taskbar media player with live synced lyrics.
 
-[![Windows 11](https://img.shields.io/badge/Windows-11%20(64--bit)-0078D4?style=flat-square&logo=windows11&logoColor=white)](https://github.com/RogRogue/nuggetly/releases/latest)
-[![Release](https://img.shields.io/github/v/release/RogRogue/nuggetly?style=flat-square&color=E12D4B)](https://github.com/RogRogue/nuggetly/releases/latest)
-[![UI](https://img.shields.io/badge/UI-Rust%20%2B%20WPF--UI%20(Mica)-7A112B?style=flat-square)](https://github.com/RogRogue/nuggetly/releases/latest)
+[![Windows 11](https://img.shields.io/badge/Windows-11%20(64--bit)-0078D4?style=flat-square&logo=windows11&logoColor=white)](https://github.com/RogRogue/nuggety/releases/latest)
+[![Release](https://img.shields.io/github/v/release/RogRogue/nuggety?style=flat-square&color=E12D4B)](https://github.com/RogRogue/nuggety/releases/latest)
+[![UI](https://img.shields.io/badge/UI-Rust%20%2B%20WPF--UI%20(Mica)-7A112B?style=flat-square)](https://github.com/RogRogue/nuggety/releases/latest)
 
-**[Download](https://github.com/RogRogue/nuggetly/releases/latest)** · [Features](#features) · [Screenshots](#screenshots) · [Install](#install) · [FAQ](#faq)
+**[Download](https://github.com/RogRogue/nuggety/releases/latest)** · [Features](#features) · [Screenshots](#screenshots) · [Install](#install) · [FAQ](#faq)
 
 <br />
 
-<img src="docs/flyout-preview.png" alt="Nuggetly taskbar widget and pop-up player with synced lyrics" width="388" />
+<img src="docs/flyout-preview.png" alt="Nuggety taskbar widget and pop-up player with synced lyrics" width="388" />
 
 <sub>**Taskbar widget** with live synced lyrics — click it to open the **pop-up player**</sub>
 
@@ -38,7 +38,7 @@ A lightweight Windows 11 taskbar media player with live synced lyrics.
 ## Screenshots
 
 <div align="center">
-  <img src="docs/settings-appearance.png" alt="Nuggetly Settings — Appearance page with live preview" width="780" />
+  <img src="docs/settings-appearance.png" alt="Nuggety Settings — Appearance page with live preview" width="780" />
   <br />
   <sub>Settings → Appearance with a real-time **Live Preview** of the taskbar widget</sub>
 </div>
@@ -48,11 +48,11 @@ A lightweight Windows 11 taskbar media player with live synced lyrics.
 <table>
   <tr>
     <td align="center" valign="top" width="50%">
-      <img src="docs/settings-general.png" alt="Nuggetly Settings — General page" width="100%" />
+      <img src="docs/settings-general.png" alt="Nuggety Settings — General page" width="100%" />
       <sub>General — taskbar position, target monitor, small taskbar mode, language, startup, and fullscreen hiding</sub>
     </td>
     <td align="center" valign="top" width="50%">
-      <img src="docs/settings-media.png" alt="Nuggetly Settings — Media Sources page" width="100%" />
+      <img src="docs/settings-media.png" alt="Nuggety Settings — Media Sources page" width="100%" />
       <sub>Media Sources — allow list or block list for apps that can show media</sub>
     </td>
   </tr>
@@ -65,12 +65,12 @@ A lightweight Windows 11 taskbar media player with live synced lyrics.
 Requires **Windows 11 (64-bit)** and Spotify or another media app supported by Windows.
 
 ### Installer (Recommended)
-1. Download **`Nuggetly-win-Setup.exe`** from [Releases](https://github.com/RogRogue/nuggetly/releases/latest) and run it.
-2. Nuggetly installs in a couple of seconds, automatically sets up the `.NET 8 Desktop Runtime` if missing, and launches right away.
+1. Download **`Nuggety-win-Setup.exe`** from [Releases](https://github.com/RogRogue/nuggety/releases/latest) and run it.
+2. Nuggety installs in a couple of seconds, automatically sets up the `.NET 8 Desktop Runtime` if missing, and launches right away.
 
 ### Portable
-1. Download **`Nuggetly-win-Portable.zip`** from [Releases](https://github.com/RogRogue/nuggetly/releases/latest).
-2. Extract it to a folder you won't clear out (like `Documents\Nuggetly\`) and open `nuggetly.exe`.
+1. Download **`Nuggety-win-Portable.zip`** from [Releases](https://github.com/RogRogue/nuggety/releases/latest).
+2. Extract it to a folder you won't clear out (like `Documents\Nuggety\`) and open `nuggety.exe`.
    *(Requires the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/8.0).)*
 
 Click the tray icon anytime to open Settings, or right-click it for quick toggles and updates.
@@ -84,11 +84,11 @@ Click the tray icon anytime to open Settings, or right-click it for quick toggle
 <details>
 <summary><b>Nothing shows up on my taskbar.</b></summary>
 <br />
-Nuggetly stays hidden until a matching media app starts playing. Play a song in Spotify, or open Settings from the tray icon and check your Media Sources allow/block list.
+Nuggety stays hidden until a matching media app starts playing. Play a song in Spotify, or open Settings from the tray icon and check your Media Sources allow/block list.
 </details>
 
 <details>
-<summary><b>How do I change how Nuggetly looks?</b></summary>
+<summary><b>How do I change how Nuggety looks?</b></summary>
 <br />
 Open Settings → <b>Appearance</b>. Toggle lyrics, playback controls, cover art, compact mode, and reduced motion, and adjust background opacity or accent color while the <b>Live Preview</b> updates instantly.
 </details>
@@ -102,7 +102,7 @@ Open Settings from the tray icon and turn on <b>Start with Windows</b>.
 <details>
 <summary><b>How do I remove it?</b></summary>
 <br />
-<b>Installer:</b> Uninstall <b>Nuggetly</b> from Windows <b>Settings → Apps → Installed apps</b> (this also clears the startup entry).<br />
+<b>Installer:</b> Uninstall <b>Nuggety</b> from Windows <b>Settings → Apps → Installed apps</b> (this also clears the startup entry).<br />
 <b>Portable:</b> Turn off <b>Start with Windows</b> in Settings, click <b>Exit</b>, and delete the extracted folder.<br />
-<i>Optional:</i> delete cached lyrics at <code>%LOCALAPPDATA%\Nuggetly\lyrics-cache</code> and the registry key <code>HKCU\Software\Nuggetly</code>.
+<i>Optional:</i> delete cached lyrics at <code>%LOCALAPPDATA%\Nuggety\lyrics-cache</code> and the registry key <code>HKCU\Software\Nuggety</code>.
 </details>

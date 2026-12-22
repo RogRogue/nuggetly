@@ -1,11 +1,11 @@
 <ui:FluentWindow
-    x:Class="NuggetlySettings.SettingsWindow"
+    x:Class="NuggetySettings.SettingsWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
-    xmlns:pages="clr-namespace:NuggetlySettings.Pages"
-    Title="Nuggetly"
-    Icon="Resources/Nuggetly.ico"
+    xmlns:pages="clr-namespace:NuggetySettings.Pages"
+    Title="Nuggety"
+    Icon="Resources/Nuggety.ico"
     Width="880"
     Height="660"
     MinWidth="680"
@@ -27,13 +27,13 @@
 
         <ui:TitleBar
             x:Name="TitleBar"
-            Title="Nuggetly"
+            Title="Nuggety"
             Grid.Row="0"
             Panel.ZIndex="2"
             HorizontalContentAlignment="Center"
             VerticalContentAlignment="Center">
             <ui:TitleBar.Icon>
-                <ui:ImageIcon Source="Resources/Nuggetly.png" />
+                <ui:ImageIcon Source="Resources/Nuggety.png" />
             </ui:TitleBar.Icon>
             <ui:TitleBar.Resources>
                 <Style TargetType="{x:Type ui:TitleBarButton}"

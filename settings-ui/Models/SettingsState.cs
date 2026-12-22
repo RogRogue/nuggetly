@@ -1,6 +1,6 @@
 using System.Text.Json.Serialization;
 
-namespace NuggetlySettings.Models;
+namespace NuggetySettings.Models;
 
 public sealed class SettingsState
 {
@@ -22,6 +22,9 @@ public sealed class SettingsState
     [JsonPropertyName("showCover")]
     public bool ShowCover { get; set; } = true;
 
+    [JsonPropertyName("reducedMotion")]
+    public bool ReducedMotion { get; set; }
+
     [JsonPropertyName("backgroundOpacity")]
     public int BackgroundOpacity { get; set; }
 
@@ -30,6 +33,9 @@ public sealed class SettingsState
 
     [JsonPropertyName("accentColor")]
     public string AccentColor { get; set; } = "#0078D7";
+
+    [JsonPropertyName("accentHex")]
+    public string? AccentHex { get; set; }
 
     [JsonPropertyName("position")]
     public string Position { get; set; } = "left";

@@ -250,10 +250,7 @@ pub(crate) unsafe extern "system" fn host_wndproc(
                 app.is_light_theme = settings::is_system_light_theme();
                 app.flyout.set_light_theme(app.is_light_theme);
                 app.settings_win.set_light_theme(app.is_light_theme);
-                let (animations_enabled, high_contrast) = read_system_accessibility();
-                app.animations_enabled = animations_enabled;
-                app.reduced_motion = !animations_enabled;
-                app.high_contrast = high_contrast;
+                app.high_contrast = read_system_high_contrast();
                 app.recompute_accent();
                 if app.refresh_taskbar_mode() {
                     app.apply_layout_mode(false);

@@ -1,0 +1,167 @@
+<UserControl
+    x:Class="NuggetySettings.Controls.WidgetPreview"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+    IsHitTestVisible="False">
+
+    <StackPanel>
+        <Grid Margin="18,12,18,10">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <ui:SymbolIcon Symbol="Eye24" FontSize="14" Opacity="0.65" VerticalAlignment="Center" />
+                <TextBlock
+                    x:Name="HeaderText"
+                    Text="Live Preview"
+                    FontSize="14"
+                    FontWeight="SemiBold"
+                    Margin="8,0,0,0"
+                    VerticalAlignment="Center" />
+            </StackPanel>
+            <Border
+                x:Name="Badge"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Center"
+                CornerRadius="10"
+                Padding="9,3"
+                Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}"
+                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Ellipse
+                        x:Name="AccentDot"
+                        Width="7"
+                        Height="7"
+                        Margin="0,0,6,0"
+                        VerticalAlignment="Center" />
+                    <TextBlock
+                        x:Name="BadgeText"
+                        Text="Lyrics on"
+                        FontSize="11.5"
+                        FontWeight="Medium"
+                        Opacity="0.85"
+                        VerticalAlignment="Center" />
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <Grid x:Name="Stage" Height="74">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="22" />
+                <RowDefinition Height="52" />
+            </Grid.RowDefinitions>
+
+            <Border x:Name="Wallpaper" Grid.Row="0" CornerRadius="7,7,0,0" />
+
+            <Border
+                x:Name="TaskbarStrip"
+                Grid.Row="1"
+                CornerRadius="0,0,7,7"
+                BorderThickness="0,1,0,0">
+                <Grid>
+                    <Border
+                        x:Name="Widget"
+                        HorizontalAlignment="Left"
+                        VerticalAlignment="Center"
+                        Height="40"
+                        Width="374"
+                        CornerRadius="6"
+                        BorderThickness="1"
+                        Margin="12,0,0,0">
+                        <Grid>
+                            <Border
+                                x:Name="Glint"
+                                Height="1"
+                                VerticalAlignment="Top"
+                                Margin="6,0,6,0"
+                                Background="Transparent" />
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <Border
+                                    x:Name="Cover"
+                                    Grid.Column="0"
+                                    Width="32"
+                                    Height="32"
+                                    CornerRadius="4"
+                                    VerticalAlignment="Center"
+                                    Margin="7,0,0,0"
+                                    BorderThickness="1">
+                                    <Border.Background>
+                                        <ImageBrush ImageSource="/Resources/preview-cover.jpg" Stretch="UniformToFill" />
+                                    </Border.Background>
+                                </Border>
+
+                                <StackPanel
+                                    x:Name="TextStack"
+                                    Grid.Column="1"
+                                    VerticalAlignment="Center"
+                                    Margin="10,0,8,0">
+                                    <TextBlock
+                                        x:Name="TitleText"
+                                        Height="16"
+                                        LineHeight="16"
+                                        LineStackingStrategy="BlockLineHeight"
+                                        FontFamily="Segoe UI Variable Text, Segoe UI"
+                                        FontSize="12"
+                                        FontWeight="SemiBold"
+                                        TextTrimming="CharacterEllipsis"
+                                        TextWrapping="NoWrap">
+                                        <Run x:Name="TitleRun" /><Run x:Name="TitleSecondaryRun" />
+                                    </TextBlock>
+                                    <TextBlock
+                                        x:Name="BottomText"
+                                        Height="15.5"
+                                        LineHeight="15.5"
+                                        LineStackingStrategy="BlockLineHeight"
+                                        FontFamily="Segoe UI Variable Text, Segoe UI"
+                                        FontSize="11"
+                                        TextTrimming="CharacterEllipsis"
+                                        TextWrapping="NoWrap" />
+                                </StackPanel>
+
+                                <StackPanel
+                                    x:Name="ControlsPanel"
+                                    Grid.Column="2"
+                                    Orientation="Horizontal"
+                                    VerticalAlignment="Center"
+                                    Margin="0,0,5,0">
+                                    <Border x:Name="PrevBtn" Width="28" Height="28" CornerRadius="4" Margin="0,0,2,0">
+                                        <TextBlock
+                                            x:Name="PrevIcon"
+                                            Text="&#xE892;"
+                                            FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                            FontSize="11.5"
+                                            HorizontalAlignment="Center"
+                                            VerticalAlignment="Center" />
+                                    </Border>
+                                    <Border x:Name="PlayBtn" Width="28" Height="28" CornerRadius="4" Margin="0,0,2,0">
+                                        <TextBlock
+                                            x:Name="PlayIcon"
+                                            Text="&#xE769;"
+                                            FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                            FontSize="11.5"
+                                            HorizontalAlignment="Center"
+                                            VerticalAlignment="Center" />
+                                    </Border>
+                                    <Border x:Name="NextBtn" Width="28" Height="28" CornerRadius="4">
+                                        <TextBlock
+                                            x:Name="NextIcon"
+                                            Text="&#xE893;"
+                                            FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                            FontSize="11.5"
+                                            HorizontalAlignment="Center"
+                                            VerticalAlignment="Center" />
+                                    </Border>
+                                </StackPanel>
+                            </Grid>
+                        </Grid>
+                    </Border>
+                </Grid>
+            </Border>
+        </Grid>
+    </StackPanel>
+</UserControl>

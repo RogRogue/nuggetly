@@ -105,7 +105,7 @@ impl TaskbarWidget {
     ) -> windows::core::Result<Self> {
         unsafe {
             let hinst = GetModuleHandleW(None)?;
-            let class_name = to_wide_null("NuggetlyBar");
+            let class_name = to_wide_null("NuggetyBar");
             let wc = WNDCLASSW {
                 lpfnWndProc: Some(wndproc),
                 hInstance: hinst.into(),
@@ -123,7 +123,7 @@ impl TaskbarWidget {
             let hwnd = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 PCWSTR(class_name.as_ptr()),
-                PCWSTR(to_wide_null("Nuggetly").as_ptr()),
+                PCWSTR(to_wide_null("Nuggety").as_ptr()),
                 WS_POPUP,
                 0,
                 0,
@@ -738,7 +738,7 @@ impl TaskbarHost {
     ) -> windows::core::Result<Self> {
         unsafe {
             let hinst = GetModuleHandleW(None)?;
-            let class_name = to_wide_null("NuggetlyHost");
+            let class_name = to_wide_null("NuggetyHost");
             let wc = WNDCLASSW {
                 lpfnWndProc: Some(wndproc),
                 hInstance: hinst.into(),
@@ -750,7 +750,7 @@ impl TaskbarHost {
             let hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW,
                 PCWSTR(class_name.as_ptr()),
-                PCWSTR(to_wide_null("Nuggetly").as_ptr()),
+                PCWSTR(to_wide_null("Nuggety").as_ptr()),
                 WS_POPUP,
                 0,
                 0,

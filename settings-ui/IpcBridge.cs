@@ -1,9 +1,9 @@
 using System.IO;
 using System.Text;
 using System.Text.Json;
-using NuggetlySettings.Models;
+using NuggetySettings.Models;
 
-namespace NuggetlySettings;
+namespace NuggetySettings;
 
 public sealed class SettingsStore
 {

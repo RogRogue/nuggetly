@@ -2,14 +2,16 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
-using NuggetlySettings.Models;
+using NuggetySettings.Controls;
+using NuggetySettings.Models;
 
-namespace NuggetlySettings.Pages;
+namespace NuggetySettings.Pages;
 
 public partial class AppearancePage : Page
 {
     private bool _localGuard;
     private readonly DispatcherTimer _opacityDebounce;
+    private readonly WidgetPreviewModel _previewModel = new();
     private int _pendingOpacity;
 
     public AppearancePage()
@@ -53,6 +55,8 @@ public partial class AppearancePage : Page
                 (CompactSingleLineDesc, "compact_single_line_desc", "Show the track title and artist together on a single line in compact layout."),
                 (ShowCoverTitle, "show_cover", "Show cover art"),
                 (ShowCoverDesc, "show_cover_desc", "Display album art inside the taskbar widget."),
+                (ReducedMotionTitle, "reduced_motion", "Reduce motion"),
+                (ReducedMotionDesc, "reduced_motion_desc", "Turn off opening animations and transition effects. Independent of the Windows animation setting."),
                 (OpacityTitle, "background_opacity", "Background opacity"),
                 (OpacityDesc, "background_opacity_desc", "Intensity of the resting background capsule on the taskbar widget."),
                 (AccentColorTitle, "accent_color", "Accent color"),
@@ -63,6 +67,25 @@ public partial class AppearancePage : Page
                 (AccentWindowsItem, "accent_windows", "Windows"),
                 (AccentCustomItem, "accent_custom", "Custom"));
 
+            _previewModel.Label = state.S("preview_label", "Live Preview");
+            _previewModel.LyricsOnLabel = state.S("preview_lyrics_on", "Lyrics on");
+            _previewModel.LyricsOffLabel = state.S("preview_lyrics_off", "Compact");
+            _previewModel.SampleTitle = state.S("preview_sample_title", "W.D.Y.W.F.M?");
+            _previewModel.SampleArtist = state.S("preview_sample_artist", "The Neighbourhood");
+            _previewModel.SampleLyric = state.S("preview_sample_lyric", "What do you want from me?");
+            _previewModel.IsLight = state.IsLight;
+            _previewModel.ShowLyrics = state.ShowLyrics;
+            _previewModel.ShowControls = state.ShowControls;
+            _previewModel.ShowCover = state.ShowCover;
+            _previewModel.BackgroundOpacity = Math.Clamp(state.BackgroundOpacity, 0, 100);
+            _previewModel.AccentSource = state.AccentSource;
+            _previewModel.AccentColor = state.AccentColor;
+            _previewModel.AccentHex = state.AccentHex;
+            _previewModel.Position = state.Position;
+            _previewModel.Compact = state.CompactTaskbar == "always"
+                || (state.CompactTaskbar == "auto" && state.TaskbarStatus.CompactActive);
+            _previewModel.SingleLine = state.CompactSingleLine;
+
             LyricsToggle.IsChecked = state.ShowLyrics;
             ControlsToggle.IsChecked = state.ShowControls;
             bool smallActive = state.TaskbarStatus.CompactActive || state.CompactTaskbar == "always";
@@ -70,6 +93,7 @@ public partial class AppearancePage : Page
             CompactSingleLineToggle.IsEnabled = smallActive;
             CompactSingleLineCard.Opacity = smallActive ? 1.0 : 0.55;
             ShowCoverToggle.IsChecked = state.ShowCover;
+            ReducedMotionToggle.IsChecked = state.ReducedMotion;
 
             int opacity = Math.Clamp(state.BackgroundOpacity, 0, 100);
             OpacitySlider.Value = opacity;
@@ -85,6 +109,7 @@ public partial class AppearancePage : Page
                 ? Visibility.Visible
                 : Visibility.Collapsed;
             HighlightActiveSwatch(state.AccentColor, state.IsLight);
+            RefreshPreview();
         }
         finally
         {
@@ -94,24 +119,46 @@ public partial class AppearancePage : Page
 
     private bool Guarded => _localGuard || App.Store.IsApplyingState;
 
+    private void RefreshPreview()
+    {
+        Preview.UpdatePreview(_previewModel);
+    }
+
     private void LyricsToggle_Toggled(object sender, RoutedEventArgs e)
     {
-        if (!Guarded) App.Ipc.SendAction(new { type = "toggleLyrics" });
+        if (Guarded) return;
+        _previewModel.ShowLyrics = LyricsToggle.IsChecked == true;
+        RefreshPreview();
+        App.Ipc.SendAction(new { type = "toggleLyrics" });
     }
 
     private void ControlsToggle_Toggled(object sender, RoutedEventArgs e)
     {
-        if (!Guarded) App.Ipc.SendAction(new { type = "toggleControls" });
+        if (Guarded) return;
+        _previewModel.ShowControls = ControlsToggle.IsChecked == true;
+        RefreshPreview();
+        App.Ipc.SendAction(new { type = "toggleControls" });
     }
 
     private void CompactSingleLineToggle_Toggled(object sender, RoutedEventArgs e)
     {
-        if (!Guarded) App.Ipc.SendAction(new { type = "toggleCompactSingleLine" });
+        if (Guarded) return;
+        _previewModel.SingleLine = CompactSingleLineToggle.IsChecked == true;
+        RefreshPreview();
+        App.Ipc.SendAction(new { type = "toggleCompactSingleLine" });
     }
 
     private void ShowCoverToggle_Toggled(object sender, RoutedEventArgs e)
     {
-        if (!Guarded) App.Ipc.SendAction(new { type = "toggleShowCover" });
+        if (Guarded) return;
+        _previewModel.ShowCover = ShowCoverToggle.IsChecked == true;
+        RefreshPreview();
+        App.Ipc.SendAction(new { type = "toggleShowCover" });
+    }
+
+    private void ReducedMotionToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (!Guarded) App.Ipc.SendAction(new { type = "toggleReducedMotion" });
     }
 
     private void OpacitySlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -120,6 +167,11 @@ public partial class AppearancePage : Page
         if (OpacityValueText is not null)
         {
             OpacityValueText.Text = $"%{val}";
+        }
+        if (Preview is not null)
+        {
+            _previewModel.BackgroundOpacity = val;
+            RefreshPreview();
         }
         if (Guarded || _opacityDebounce is null) return;
         _pendingOpacity = val;
@@ -132,6 +184,8 @@ public partial class AppearancePage : Page
         if (Guarded) return;
         if (AccentSourceCombo.SelectedItem is ComboBoxItem item && item.Tag is string source)
         {
+            _previewModel.AccentSource = source;
+            RefreshPreview();
             App.Ipc.SendAction(new { type = "setAccentSource", source });
         }
     }
@@ -141,6 +195,8 @@ public partial class AppearancePage : Page
         if (Guarded) return;
         if (sender is Button btn && btn.Tag is string hex)
         {
+            _previewModel.AccentColor = hex;
+            RefreshPreview();
             App.Ipc.SendAction(new { type = "setAccentColor", color = hex });
         }
     }

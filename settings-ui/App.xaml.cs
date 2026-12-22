@@ -2,7 +2,7 @@ using System.Text;
 using System.Windows;
 using System.Windows.Threading;
 
-namespace NuggetlySettings;
+namespace NuggetySettings;
 
 public partial class App : Application
 {
@@ -43,7 +43,7 @@ public partial class App : Application
 
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
-        System.Diagnostics.Debug.WriteLine($"[NuggetlySettings] Unhandled UI exception: {e.Exception}");
+        System.Diagnostics.Debug.WriteLine($"[NuggetySettings] Unhandled UI exception: {e.Exception}");
         e.Handled = true;
     }
 }
