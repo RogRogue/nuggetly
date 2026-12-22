@@ -247,6 +247,7 @@ impl AppState {
         for widget in self.widgets.iter_mut() {
             widget.position = self.position;
             widget.show_cover = self.appearance.show_cover;
+            widget.show_progress_bar = self.appearance.show_progress_bar;
             widget.background_opacity = self.appearance.background_opacity;
         }
     }
@@ -553,6 +554,8 @@ impl AppState {
         }
         let lyrics = self.is_lyrics_mode();
         let show_controls = self.controls_enabled;
+        let pos = self.current_position_ms();
+        let duration_ms = self.track.duration_ms;
         for widget in self.widgets.iter_mut() {
             need_anim |= widget.render(
                 &self.ctx,
@@ -563,6 +566,8 @@ impl AppState {
                 &self.bottom_text,
                 self.bottom_is_instrumental,
                 self.track.is_playing,
+                pos,
+                duration_ms,
                 self.bottom_timed_ms,
                 self.is_light_theme,
                 self.accent_rgb,
@@ -574,7 +579,6 @@ impl AppState {
             if sync_layout {
                 self.sync_flyout_position();
             }
-            let pos = self.current_position_ms();
             let targets = self.current_flyout_lyric_targets();
             if self
                 .flyout
@@ -634,6 +638,7 @@ impl AppState {
             show_lyrics: self.lyrics_enabled,
             show_controls: self.controls_enabled,
             show_cover: self.appearance.show_cover,
+            show_progress_bar: self.appearance.show_progress_bar,
             reduced_motion: self.appearance.reduced_motion,
             background_opacity: self.appearance.background_opacity,
             accent_source: self.appearance.accent_source,
@@ -698,6 +703,13 @@ impl AppState {
                 self.sync_widget_appearance();
                 self.refresh_widget_widths();
                 self.sync_widget_layout();
+                self.render_all();
+                self.push_settings_state();
+            }
+            SettingsAction::ToggleShowProgressBar => {
+                self.appearance.show_progress_bar = !self.appearance.show_progress_bar;
+                settings::set_show_progress_bar(self.appearance.show_progress_bar);
+                self.sync_widget_appearance();
                 self.render_all();
                 self.push_settings_state();
             }

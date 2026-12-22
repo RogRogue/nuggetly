@@ -67,6 +67,16 @@
             <ui:ToggleSwitch x:Name="ShowCoverToggle" Checked="ShowCoverToggle_Toggled" Unchecked="ShowCoverToggle_Toggled" />
         </ui:CardControl>
 
+        <ui:CardControl x:Name="ShowProgressBarCard" Icon="{ui:SymbolIcon PlayCircle24}" Margin="0,0,0,4">
+            <ui:CardControl.Header>
+                <StackPanel>
+                    <TextBlock x:Name="ShowProgressBarTitle" Text="Show progress bar" FontSize="14" />
+                    <TextBlock x:Name="ShowProgressBarDesc" Text="Display a thin playback progress bar along the bottom edge of the widget." FontSize="12" Opacity="0.65" TextWrapping="Wrap" />
+                </StackPanel>
+            </ui:CardControl.Header>
+            <ui:ToggleSwitch x:Name="ShowProgressBarToggle" Checked="ShowProgressBarToggle_Toggled" Unchecked="ShowProgressBarToggle_Toggled" />
+        </ui:CardControl>
+
         <ui:CardControl x:Name="ReducedMotionCard" Icon="{ui:SymbolIcon Accessibility24}" Margin="0,0,0,4">
             <ui:CardControl.Header>
                 <StackPanel>

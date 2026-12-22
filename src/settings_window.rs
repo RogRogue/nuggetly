@@ -60,6 +60,7 @@ pub enum SettingsAction {
     ToggleLyrics,
     ToggleControls,
     ToggleShowCover,
+    ToggleShowProgressBar,
     ToggleReducedMotion,
     SetBackgroundOpacity(u32),
     SetAccentSource(AccentSource),
@@ -108,6 +109,7 @@ pub fn parse_settings_action(raw: &str) -> Option<SettingsAction> {
         "toggleLyrics" => Some(SettingsAction::ToggleLyrics),
         "toggleControls" => Some(SettingsAction::ToggleControls),
         "toggleShowCover" => Some(SettingsAction::ToggleShowCover),
+        "toggleShowProgressBar" => Some(SettingsAction::ToggleShowProgressBar),
         "toggleReducedMotion" => Some(SettingsAction::ToggleReducedMotion),
         "setBackgroundOpacity" => match msg.value {
             Some(v) if (0..=100).contains(&v) => {
@@ -228,6 +230,7 @@ pub struct SettingsDrawParams<'a> {
     pub show_lyrics: bool,
     pub show_controls: bool,
     pub show_cover: bool,
+    pub show_progress_bar: bool,
     pub reduced_motion: bool,
     pub background_opacity: u32,
     pub accent_source: AccentSource,
@@ -477,6 +480,8 @@ impl SettingsWindow {
             ("show_controls", s.show_controls),
             ("show_cover", s.show_cover),
             ("show_cover_desc", s.show_cover_desc),
+            ("show_progress_bar", s.show_progress_bar),
+            ("show_progress_bar_desc", s.show_progress_bar_desc),
             ("reduced_motion", s.reduced_motion),
             ("reduced_motion_desc", s.reduced_motion_desc),
             ("background_opacity", s.background_opacity),
@@ -594,6 +599,7 @@ impl SettingsWindow {
             "showLyrics": p.show_lyrics,
             "showControls": p.show_controls,
             "showCover": p.show_cover,
+            "showProgressBar": p.show_progress_bar,
             "reducedMotion": p.reduced_motion,
             "backgroundOpacity": p.background_opacity.min(100),
             "accentSource": p.accent_source.as_str(),
@@ -778,6 +784,10 @@ mod tests {
         assert_eq!(
             parse_settings_action(r#"{"type":"toggleShowCover"}"#),
             Some(SettingsAction::ToggleShowCover)
+        );
+        assert_eq!(
+            parse_settings_action(r#"{"type":"toggleShowProgressBar"}"#),
+            Some(SettingsAction::ToggleShowProgressBar)
         );
         assert_eq!(
             parse_settings_action(r#"{"type":"toggleReducedMotion"}"#),

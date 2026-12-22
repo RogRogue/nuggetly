@@ -19,6 +19,7 @@ public sealed class WidgetPreviewModel
     public bool ShowLyrics { get; set; } = true;
     public bool ShowControls { get; set; } = true;
     public bool ShowCover { get; set; } = true;
+    public bool ShowProgressBar { get; set; } = true;
     public int BackgroundOpacity { get; set; }
     public string AccentSource { get; set; } = "cover";
     public string AccentColor { get; set; } = "#0078D7";
@@ -114,6 +115,26 @@ public partial class WidgetPreview : UserControl
         Widget.Margin = m.Position == "right"
             ? new Thickness(0, 0, padding, 0)
             : new Thickness(padding, 0, 0, 0);
+
+        double barHeight = compact ? 1.5 : 2.0;
+        ProgressTrack.Height = barHeight;
+        ProgressFill.Height = barHeight;
+        ProgressLayer.Visibility = m.ShowProgressBar ? Visibility.Visible : Visibility.Collapsed;
+        if (m.ShowProgressBar)
+        {
+            double radius = compact ? 4 : 6;
+            double innerW = Math.Max(0, baseWidth - 2);
+            double innerH = Math.Max(0, Widget.Height - 2);
+            ProgressLayer.Clip = new RectangleGeometry(
+                new Rect(0, 0, innerW, innerH),
+                Math.Max(0, radius - 1),
+                Math.Max(0, radius - 1));
+            ProgressTrack.Background = Solid(light
+                ? Color.FromArgb(Alpha(0.16), 0, 0, 0)
+                : Color.FromArgb(Alpha(0.18), 255, 255, 255));
+            ProgressFill.Background = Solid(ResolveAccent(m));
+            ProgressFill.Width = innerW * 0.36;
+        }
 
         Cover.Visibility = cover ? Visibility.Visible : Visibility.Collapsed;
         Cover.Width = coverSize;

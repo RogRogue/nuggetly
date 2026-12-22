@@ -8,8 +8,9 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D_POINT_2F, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Bitmap, ID2D1BitmapBrush, ID2D1Factory, ID2D1LinearGradientBrush,
-    ID2D1RenderTarget, ID2D1SolidColorBrush, D2D1_BITMAP_BRUSH_PROPERTIES, D2D1_BRUSH_PROPERTIES,
+    D2D1CreateFactory, ID2D1Bitmap, ID2D1BitmapBrush, ID2D1Factory, ID2D1Geometry,
+    ID2D1LinearGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    D2D1_BITMAP_BRUSH_PROPERTIES, D2D1_BRUSH_PROPERTIES,
     D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_GAMMA_2_2,
     D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
@@ -852,6 +853,18 @@ impl TaskbarMetrics {
         self.title_y() + if self.compact { 12.0 } else { 15.0 }
     }
 
+    pub fn progress_bar_height(&self) -> f32 {
+        if self.compact {
+            1.5
+        } else {
+            2.0
+        }
+    }
+
+    pub fn progress_bar_top(&self) -> f32 {
+        (self.height_dip - 0.5 - self.progress_bar_height()).max(0.0)
+    }
+
     pub fn button_size(&self) -> f32 {
         if self.compact {
             20.0
@@ -920,6 +933,8 @@ pub struct TaskbarDrawParams<'a> {
     pub bottom_text: &'a str,
     pub bottom_is_instrumental: bool,
     pub is_playing: bool,
+    pub position_ms: i64,
+    pub duration_ms: i64,
     pub hover_alpha: f32,
     pub show_controls: bool,
     pub hover_prev: bool,
@@ -938,6 +953,7 @@ pub struct TaskbarDrawParams<'a> {
     pub volume_hud: Option<(u32, f32)>,
     pub single_line: bool,
     pub show_cover: bool,
+    pub show_progress_bar: bool,
     pub background_opacity: u32,
     pub reduced_motion: bool,
     pub high_contrast: bool,
@@ -1360,6 +1376,14 @@ pub fn draw_taskbar_widget(
             );
         }
 
+        if p.show_progress_bar && p.is_playing && p.duration_ms > 0 {
+            let ratio = (p.position_ms.max(0) as f64 / p.duration_ms as f64).clamp(0.0, 1.0) as f32;
+            draw_taskbar_progress_bar(ctx, rt, &p, &m, &palette, rrect, ratio);
+            if !p.reduced_motion && ratio < 1.0 {
+                needs_anim = true;
+            }
+        }
+
         if p.offset_x_dip.abs() > 0.01 {
             rt.SetTransform(&windows::Foundation::Numerics::Matrix3x2::identity());
         }
@@ -1367,6 +1391,86 @@ pub fn draw_taskbar_widget(
     }
 
     needs_anim
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_taskbar_progress_bar(
+    ctx: &RenderContext,
+    rt: &ID2D1RenderTarget,
+    p: &TaskbarDrawParams<'_>,
+    m: &TaskbarMetrics,
+    palette: &UiPalette,
+    rrect: D2D1_ROUNDED_RECT,
+    ratio: f32,
+) {
+    let draw_bars = || unsafe {
+        let bar_top = m.progress_bar_top();
+        let bar_bottom = bar_top + m.progress_bar_height();
+        let track_col = if palette.high_contrast {
+            palette.border(1.0)
+        } else if p.is_light {
+            Rgba(0.08, 0.08, 0.08, 0.16)
+        } else {
+            Rgba(1.0, 1.0, 1.0, 0.18)
+        };
+        let track_rect = D2D_RECT_F {
+            left: 0.0,
+            top: bar_top,
+            right: p.width_dip,
+            bottom: bar_bottom,
+        };
+        if let Ok(b) = solid_brush(rt, track_col) {
+            let _ = rt.FillRectangle(&track_rect, &b);
+        }
+        let fill_w = p.width_dip * ratio.clamp(0.0, 1.0);
+        if fill_w > 0.25 {
+            let fill_rect = D2D_RECT_F {
+                left: 0.0,
+                top: bar_top,
+                right: fill_w,
+                bottom: bar_bottom,
+            };
+            if let Ok(b) = solid_brush(rt, palette.accent(0.95)) {
+                let _ = rt.FillRectangle(&fill_rect, &b);
+            }
+        }
+    };
+
+    let mask = unsafe {
+        ctx.d2d_factory
+            .CreateRoundedRectangleGeometry(&rrect)
+            .ok()
+            .and_then(|g| g.cast::<ID2D1Geometry>().ok())
+    };
+    if let Some(mask) = mask {
+        let layer_params = D2D1_LAYER_PARAMETERS {
+            contentBounds: D2D_RECT_F {
+                left: 0.0,
+                top: 0.0,
+                right: p.width_dip,
+                bottom: p.height_dip,
+            },
+            geometricMask: std::mem::ManuallyDrop::new(Some(mask)),
+            maskAntialiasMode:
+                windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: 1.0,
+            opacityBrush: std::mem::ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS_NONE,
+        };
+        unsafe {
+            let _ = rt.PushLayer(&layer_params, None);
+            draw_bars();
+            let _ = rt.PopLayer();
+        }
+        let mut lp = layer_params;
+        unsafe {
+            std::mem::ManuallyDrop::drop(&mut lp.opacityBrush);
+            std::mem::ManuallyDrop::drop(&mut lp.geometricMask);
+        }
+    } else {
+        draw_bars();
+    }
 }
 
 pub struct FlyoutDrawParams<'a> {

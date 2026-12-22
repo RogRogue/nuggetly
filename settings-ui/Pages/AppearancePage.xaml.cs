@@ -55,6 +55,8 @@ public partial class AppearancePage : Page
                 (CompactSingleLineDesc, "compact_single_line_desc", "Show the track title and artist together on a single line in compact layout."),
                 (ShowCoverTitle, "show_cover", "Show cover art"),
                 (ShowCoverDesc, "show_cover_desc", "Display album art inside the taskbar widget."),
+                (ShowProgressBarTitle, "show_progress_bar", "Show progress bar"),
+                (ShowProgressBarDesc, "show_progress_bar_desc", "Display a thin playback progress bar along the bottom edge of the widget."),
                 (ReducedMotionTitle, "reduced_motion", "Reduce motion"),
                 (ReducedMotionDesc, "reduced_motion_desc", "Turn off opening animations and transition effects. Independent of the Windows animation setting."),
                 (OpacityTitle, "background_opacity", "Background opacity"),
@@ -77,6 +79,7 @@ public partial class AppearancePage : Page
             _previewModel.ShowLyrics = state.ShowLyrics;
             _previewModel.ShowControls = state.ShowControls;
             _previewModel.ShowCover = state.ShowCover;
+            _previewModel.ShowProgressBar = state.ShowProgressBar;
             _previewModel.BackgroundOpacity = Math.Clamp(state.BackgroundOpacity, 0, 100);
             _previewModel.AccentSource = state.AccentSource;
             _previewModel.AccentColor = state.AccentColor;
@@ -93,6 +96,7 @@ public partial class AppearancePage : Page
             CompactSingleLineToggle.IsEnabled = smallActive;
             CompactSingleLineCard.Opacity = smallActive ? 1.0 : 0.55;
             ShowCoverToggle.IsChecked = state.ShowCover;
+            ShowProgressBarToggle.IsChecked = state.ShowProgressBar;
             ReducedMotionToggle.IsChecked = state.ReducedMotion;
 
             int opacity = Math.Clamp(state.BackgroundOpacity, 0, 100);
@@ -154,6 +158,14 @@ public partial class AppearancePage : Page
         _previewModel.ShowCover = ShowCoverToggle.IsChecked == true;
         RefreshPreview();
         App.Ipc.SendAction(new { type = "toggleShowCover" });
+    }
+
+    private void ShowProgressBarToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (Guarded) return;
+        _previewModel.ShowProgressBar = ShowProgressBarToggle.IsChecked == true;
+        RefreshPreview();
+        App.Ipc.SendAction(new { type = "toggleShowProgressBar" });
     }
 
     private void ReducedMotionToggle_Toggled(object sender, RoutedEventArgs e)

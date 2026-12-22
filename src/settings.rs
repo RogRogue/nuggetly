@@ -10,6 +10,7 @@ const SETTINGS_KEY: &str = "Software\\Nuggety";
 const SHOW_LYRICS_VALUE: &str = "ShowLyrics";
 const SHOW_CONTROLS_VALUE: &str = "ShowControls";
 const SHOW_COVER_VALUE: &str = "ShowCover";
+const SHOW_PROGRESS_BAR_VALUE: &str = "ShowProgressBar";
 const REDUCED_MOTION_VALUE: &str = "ReducedMotion";
 const BACKGROUND_OPACITY_VALUE: &str = "BackgroundOpacity";
 const ACCENT_SOURCE_VALUE: &str = "AccentSource";
@@ -432,6 +433,7 @@ impl AccentSource {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct AppearanceSettings {
     pub show_cover: bool,
+    pub show_progress_bar: bool,
     pub reduced_motion: bool,
     pub background_opacity: u32,
     pub accent_source: AccentSource,
@@ -442,6 +444,7 @@ impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             show_cover: true,
+            show_progress_bar: true,
             reduced_motion: false,
             background_opacity: 0,
             accent_source: AccentSource::Cover,
@@ -650,6 +653,16 @@ pub fn set_show_cover(enabled: bool) {
     write_dword(SHOW_COVER_VALUE, if enabled { 1 } else { 0 });
 }
 
+pub fn get_show_progress_bar() -> bool {
+    read_dword(SHOW_PROGRESS_BAR_VALUE)
+        .map(|v| v != 0)
+        .unwrap_or(true)
+}
+
+pub fn set_show_progress_bar(enabled: bool) {
+    write_dword(SHOW_PROGRESS_BAR_VALUE, if enabled { 1 } else { 0 });
+}
+
 pub fn get_reduced_motion() -> bool {
     read_dword(REDUCED_MOTION_VALUE)
         .map(|v| v != 0)
@@ -693,6 +706,7 @@ pub fn set_custom_accent_color(colorref: u32) {
 pub fn get_appearance_settings() -> AppearanceSettings {
     AppearanceSettings {
         show_cover: get_show_cover(),
+        show_progress_bar: get_show_progress_bar(),
         reduced_motion: get_reduced_motion(),
         background_opacity: get_background_opacity(),
         accent_source: get_accent_source(),
@@ -964,6 +978,7 @@ mod tests {
     fn appearance_defaults_and_accent_source() {
         let def = AppearanceSettings::default();
         assert!(def.show_cover);
+        assert!(def.show_progress_bar);
         assert!(!def.reduced_motion);
         assert_eq!(def.background_opacity, 0);
         assert_eq!(def.accent_source, AccentSource::Cover);

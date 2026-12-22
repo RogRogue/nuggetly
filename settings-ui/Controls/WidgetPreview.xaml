@@ -158,6 +158,20 @@
                                     </Border>
                                 </StackPanel>
                             </Grid>
+                            <Grid x:Name="ProgressLayer">
+                                <Border
+                                    x:Name="ProgressTrack"
+                                    Height="2"
+                                    VerticalAlignment="Bottom"
+                                    Background="#22000000" />
+                                <Border
+                                    x:Name="ProgressFill"
+                                    Height="2"
+                                    Width="0"
+                                    HorizontalAlignment="Left"
+                                    VerticalAlignment="Bottom"
+                                    Background="#0078D7" />
+                            </Grid>
                         </Grid>
                     </Border>
                 </Grid>
