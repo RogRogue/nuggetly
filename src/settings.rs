@@ -1,13 +1,12 @@
 use crate::state::to_wide_null;
 use windows::core::PCWSTR;
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteValueW, RegEnumValueW, RegOpenKeyExW,
-    RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_DWORD,
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW,
+    RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_DWORD,
     REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE,
 };
 
 const SETTINGS_KEY: &str = "Software\\Nuggety";
-const LEGACY_SETTINGS_KEY: &str = "Software\\Nuggetly";
 const SHOW_LYRICS_VALUE: &str = "ShowLyrics";
 const SHOW_CONTROLS_VALUE: &str = "ShowControls";
 const SHOW_COVER_VALUE: &str = "ShowCover";
@@ -34,7 +33,6 @@ const DWM_KEY: &str = "Software\\Microsoft\\Windows\\DWM";
 const DWM_ACCENT_VALUE: &str = "AccentColor";
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_VALUE: &str = "Nuggety";
-const LEGACY_RUN_VALUE: &str = "Nuggetly";
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum AppLanguage {
@@ -798,12 +796,7 @@ pub fn set_startup_enabled(enabled: bool) {
     }
 }
 
-pub fn set_startup_path(exe_path: &std::path::Path) {
-    let cmd = format!("\"{}\" --background", exe_path.to_string_lossy());
-    write_string(RUN_KEY, RUN_VALUE, &cmd);
-}
-
-/// Ensures an existing legacy `Run\Nuggety` entry includes `--background` so
+/// Ensures an existing `Run\Nuggety` entry includes `--background` so
 /// Windows sign-in launches Nuggety silently in the tray without opening Settings.
 pub fn ensure_startup_has_background_flag() {
     let Some(current) = read_string(RUN_KEY, RUN_VALUE) else {
@@ -814,115 +807,6 @@ pub fn ensure_startup_has_background_flag() {
     }
     let updated = format!("{} --background", current.trim_end());
     write_string(RUN_KEY, RUN_VALUE, &updated);
-}
-
-/// One-time migration from legacy `Nuggetly` registry state (`HKCU\Software\Nuggetly` and
-/// `Run\Nuggetly`) into `Nuggety`. Preserves any values already set under `Nuggety` and
-/// cleans up the legacy keys afterward.
-pub fn migrate_legacy_nuggetly_settings() {
-    unsafe {
-        let mut src_key = HKEY::default();
-        let legacy_subkey = to_wide_null(LEGACY_SETTINGS_KEY);
-        if RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            PCWSTR(legacy_subkey.as_ptr()),
-            0,
-            KEY_READ,
-            &mut src_key,
-        )
-        .is_ok()
-        {
-            let mut dst_key = HKEY::default();
-            let dst_subkey = to_wide_null(SETTINGS_KEY);
-            let dst_ok = RegCreateKeyExW(
-                HKEY_CURRENT_USER,
-                PCWSTR(dst_subkey.as_ptr()),
-                0,
-                PCWSTR::null(),
-                REG_OPTION_NON_VOLATILE,
-                KEY_READ | KEY_SET_VALUE,
-                None,
-                &mut dst_key,
-                None,
-            )
-            .is_ok();
-
-            if dst_ok {
-                let mut index: u32 = 0;
-                loop {
-                    let mut name_buf = vec![0u16; 256];
-                    let mut name_len = name_buf.len() as u32;
-                    let mut val_type = 0u32;
-                    let mut data_len = 0u32;
-                    let status = RegEnumValueW(
-                        src_key,
-                        index,
-                        windows::core::PWSTR(name_buf.as_mut_ptr()),
-                        &mut name_len,
-                        None,
-                        Some(&mut val_type),
-                        None,
-                        Some(&mut data_len),
-                    );
-                    if status.is_err() {
-                        break;
-                    }
-                    let mut data_buf = vec![0u8; data_len as usize];
-                    let mut name_len2 = name_buf.len() as u32;
-                    let mut data_len2 = data_len;
-                    let status2 = RegEnumValueW(
-                        src_key,
-                        index,
-                        windows::core::PWSTR(name_buf.as_mut_ptr()),
-                        &mut name_len2,
-                        None,
-                        Some(&mut val_type),
-                        Some(data_buf.as_mut_ptr()),
-                        Some(&mut data_len2),
-                    );
-                    index += 1;
-                    if status2.is_err() {
-                        continue;
-                    }
-
-                    let mut wide_name = name_buf[..name_len2 as usize].to_vec();
-                    wide_name.push(0);
-
-                    // Do not overwrite values that already exist under Nuggety.
-                    let mut existing_len = 0u32;
-                    let already_exists = RegQueryValueExW(
-                        dst_key,
-                        PCWSTR(wide_name.as_ptr()),
-                        None,
-                        None,
-                        None,
-                        Some(&mut existing_len),
-                    )
-                    .is_ok();
-                    if !already_exists {
-                        let _ = RegSetValueExW(
-                            dst_key,
-                            PCWSTR(wide_name.as_ptr()),
-                            0,
-                            REG_VALUE_TYPE(val_type),
-                            Some(&data_buf[..data_len2 as usize]),
-                        );
-                    }
-                }
-                let _ = RegCloseKey(dst_key);
-            }
-
-            let _ = RegCloseKey(src_key);
-            let _ = RegDeleteKeyW(HKEY_CURRENT_USER, PCWSTR(legacy_subkey.as_ptr()));
-        }
-    }
-
-    if read_raw_value(RUN_KEY, LEGACY_RUN_VALUE).is_some() {
-        delete_value(RUN_KEY, LEGACY_RUN_VALUE);
-        if !is_startup_enabled() {
-            set_startup_enabled(true);
-        }
-    }
 }
 
 pub fn toggle_startup() -> bool {

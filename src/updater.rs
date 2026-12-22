@@ -482,7 +482,6 @@ fn fetch_latest_release() -> (UpdateStatus, Option<u64>) {
     }
 
     let is_velo = is_velopack_installed();
-    let is_portable = is_velopack_portable() || has_sidecar_settings();
     let asset = if is_velo {
         release
             .assets
@@ -500,13 +499,7 @@ fn fetch_latest_release() -> (UpdateStatus, Option<u64>) {
                     .iter()
                     .find(|a| a.name.to_ascii_lowercase().ends_with("-setup.exe"))
             })
-            .or_else(|| {
-                release
-                    .assets
-                    .iter()
-                    .find(|a| a.name.eq_ignore_ascii_case("nuggety.exe"))
-            })
-    } else if is_portable {
+    } else {
         release
             .assets
             .iter()
@@ -516,23 +509,6 @@ fn fetch_latest_release() -> (UpdateStatus, Option<u64>) {
                     .assets
                     .iter()
                     .find(|a| a.name.to_ascii_lowercase().ends_with("-portable.zip"))
-            })
-            .or_else(|| {
-                release
-                    .assets
-                    .iter()
-                    .find(|a| a.name.eq_ignore_ascii_case("nuggety.exe"))
-            })
-    } else {
-        release
-            .assets
-            .iter()
-            .find(|a| a.name.eq_ignore_ascii_case("nuggety.exe"))
-            .or_else(|| {
-                release
-                    .assets
-                    .iter()
-                    .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
             })
     };
 
@@ -773,12 +749,6 @@ fn replace_file_atomic(target_path: &Path, staged_new: &Path) -> Result<(), Upda
     Ok(())
 }
 
-fn install_downloaded_binary(new_path: &Path) -> Result<PathBuf, UpdateErrorKind> {
-    let exe_path = std::env::current_exe().map_err(|_| UpdateErrorKind::IoFailed)?;
-    replace_file_atomic(&exe_path, new_path)?;
-    Ok(exe_path)
-}
-
 fn install_portable_zip(zip_path: &Path) -> Result<PathBuf, UpdateErrorKind> {
     let exe_path = std::env::current_exe().map_err(|_| UpdateErrorKind::IoFailed)?;
     let exe_dir = exe_path.parent().ok_or(UpdateErrorKind::IoFailed)?;
@@ -851,16 +821,6 @@ fn install_portable_zip(zip_path: &Path) -> Result<PathBuf, UpdateErrorKind> {
     Ok(exe_path)
 }
 
-fn is_velopack_portable() -> bool {
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
-    exe.parent()
-        .and_then(|p| p.parent())
-        .map(|root| root.join(".portable").exists())
-        .unwrap_or(false)
-}
-
 fn velopack_root_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let root = exe.parent()?.parent()?.to_path_buf();
@@ -886,151 +846,6 @@ fn nupkg_filename_from_url(url: &str, version: &str) -> String {
         .filter(|name| !name.is_empty() && name.to_ascii_lowercase().ends_with(".nupkg"))
         .map(|name| name.to_string())
         .unwrap_or_else(|| format!("Nuggety-{version}-full.nupkg"))
-}
-
-fn kill_legacy_nuggetly_processes() {
-    let mut cmd = std::process::Command::new("taskkill.exe");
-    cmd.args(["/F", "/IM", "nuggetly.exe", "/IM", "nuggetly-settings.exe"])
-        .creation_flags(CREATE_NO_WINDOW);
-    let _ = cmd.status();
-}
-
-/// Cleans up a legacy `Nuggetly` installation when upgrading to `Nuggety`:
-/// stops any running `nuggetly.exe` / `nuggetly-settings.exe` processes and silently
-/// runs `%LOCALAPPDATA%\Nuggetly\Update.exe uninstall -s` so the user does not end up
-/// with both Nuggetly and Nuggety installed or running side by side.
-pub fn migrate_legacy_nuggetly_installation() {
-    let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") else {
-        return;
-    };
-    let legacy_root = PathBuf::from(local_app_data).join("Nuggetly");
-    if !legacy_root.exists() {
-        return;
-    }
-
-    kill_legacy_nuggetly_processes();
-
-    let legacy_updater = legacy_root.join("Update.exe");
-    if legacy_updater.exists() {
-        let mut cmd = std::process::Command::new(&legacy_updater);
-        cmd.args(["uninstall", "-s"])
-            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
-        let _ = cmd.spawn();
-    }
-
-    // Legacy v1.3.3's post-setup cmd script may briefly attempt to relaunch nuggetly.exe;
-    // sweep once more after a short delay so no duplicate tray/taskbar widget survives.
-    thread::spawn(|| {
-        thread::sleep(Duration::from_millis(2500));
-        kill_legacy_nuggetly_processes();
-    });
-}
-
-fn has_sidecar_settings() -> bool {
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
-    exe.parent()
-        .map(|dir| dir.join("nuggety-settings.exe").exists())
-        .unwrap_or(false)
-}
-
-/// Seamless bridge for v1.1.0 / v1.2.0 single-exe users (or anyone who runs standalone `nuggety.exe`
-/// without `nuggety-settings.exe`): downloads and launches `Nuggety-win-Setup.exe` so they migrate
-/// to the full Velopack installation while keeping all existing registry settings.
-pub fn run_velopack_bootstrap_if_needed(
-    after_update: bool,
-    on_before_spawn: impl FnOnce(),
-) -> bool {
-    if is_velopack_installed() || is_velopack_portable() || has_sidecar_settings() {
-        return false;
-    }
-
-    // Preserve local `cargo run` / `target/release` developer runs unless explicitly migrating via `--after-update`.
-    if !after_update {
-        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        for cfg in ["Release", "Debug"] {
-            let dev_settings = manifest
-                .join("settings-ui")
-                .join("bin")
-                .join(cfg)
-                .join("net8.0-windows10.0.22000.0")
-                .join("nuggety-settings.exe");
-            if dev_settings.exists() {
-                return false;
-            }
-        }
-    }
-
-    let Ok(body) = winhttp_get_github_json(GITHUB_API_HOST, GITHUB_LATEST_RELEASE_PATH) else {
-        return false;
-    };
-    let Ok(release) = serde_json::from_str::<GithubRelease>(&body) else {
-        return false;
-    };
-    let Some(setup_asset) = release
-        .assets
-        .iter()
-        .find(|a| a.name.eq_ignore_ascii_case("Nuggety-win-Setup.exe"))
-        .or_else(|| {
-            release
-                .assets
-                .iter()
-                .find(|a| a.name.to_ascii_lowercase().ends_with("-setup.exe"))
-        })
-    else {
-        return false;
-    };
-
-    let Some((host, _, _)) = split_https_url(&setup_asset.browser_download_url) else {
-        return false;
-    };
-    if !is_trusted_download_host(&host) {
-        return false;
-    }
-
-    let tmp_setup = std::env::temp_dir().join("Nuggety-win-Setup.exe");
-    if winhttp_download_to_file(
-        &setup_asset.browser_download_url,
-        &tmp_setup,
-        setup_asset.size,
-        |_| {},
-    )
-    .is_err()
-    {
-        return false;
-    }
-
-    on_before_spawn();
-
-    let startup_was_enabled = settings::is_startup_enabled();
-    let already_installed = std::env::var_os("LOCALAPPDATA")
-        .map(|la| PathBuf::from(la).join("Nuggety").join("Update.exe").exists())
-        .unwrap_or(false);
-    let mut setup_cmd = std::process::Command::new(&tmp_setup);
-    if already_installed {
-        setup_cmd.arg("--silent");
-    }
-    let Ok(mut child) = setup_cmd.spawn() else {
-        return false;
-    };
-
-    if startup_was_enabled {
-        // Only update the Run key after Setup completes and the new binary exists.
-        if child.wait().map(|s| s.success()).unwrap_or(false) {
-            if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
-                let new_exe = PathBuf::from(local_app_data)
-                    .join("Nuggety")
-                    .join("current")
-                    .join("nuggety.exe");
-                if new_exe.exists() {
-                    settings::set_startup_path(&new_exe);
-                }
-            }
-        }
-    }
-
-    true
 }
 
 #[derive(Clone)]
@@ -1274,64 +1089,12 @@ impl UpdaterHandle {
                 return;
             }
 
-            let Ok(exe_path) = std::env::current_exe() else {
-                handle.busy.store(false, Ordering::SeqCst);
-                handle.emit(AppEvent::UpdateStatusChanged {
-                    status: UpdateStatus::Error(UpdateErrorKind::IoFailed),
-                    last_check_unix: None,
-                    manual: true,
-                });
-                return;
-            };
-            let tmp_path = temp_exe_path(&exe_path);
-
-            let dl_res =
-                winhttp_download_to_file(&info.download_url, &tmp_path, info.asset_size, |pct| {
-                    handle.emit(AppEvent::UpdateStatusChanged {
-                        status: UpdateStatus::Downloading {
-                            version: ver.clone(),
-                            percent: pct,
-                        },
-                        last_check_unix: None,
-                        manual: true,
-                    });
-                });
-
-            if let Err(err) = dl_res {
-                handle.busy.store(false, Ordering::SeqCst);
-                handle.emit(AppEvent::UpdateStatusChanged {
-                    status: UpdateStatus::Error(err),
-                    last_check_unix: None,
-                    manual: true,
-                });
-                return;
-            }
-
+            handle.busy.store(false, Ordering::SeqCst);
             handle.emit(AppEvent::UpdateStatusChanged {
-                status: UpdateStatus::Installing {
-                    version: ver.clone(),
-                },
+                status: UpdateStatus::Error(UpdateErrorKind::AssetNotFound),
                 last_check_unix: None,
                 manual: true,
             });
-
-            match install_downloaded_binary(&tmp_path) {
-                Ok(new_exe) => {
-                    handle.busy.store(false, Ordering::SeqCst);
-                    handle.emit(AppEvent::UpdateReadyToRestart {
-                        exe_path: new_exe,
-                        args: vec!["--after-update".into()],
-                    });
-                }
-                Err(err) => {
-                    handle.busy.store(false, Ordering::SeqCst);
-                    handle.emit(AppEvent::UpdateStatusChanged {
-                        status: UpdateStatus::Error(err),
-                        last_check_unix: None,
-                        manual: true,
-                    });
-                }
-            }
         });
     }
 }
