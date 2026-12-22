@@ -28,9 +28,9 @@ use settings_window::{
 };
 use smtc::{start_smtc_service, SmtcCommand, SmtcHandle};
 use state::{
-    create_preview_album_art, to_wide_null, AppEvent, LyricLine, SyncedLyrics, TrackInfo,
-    WM_APP_LYRICS_UPDATED, WM_APP_SETTINGS_IPC, WM_APP_SHOW_SETTINGS, WM_APP_TIMELINE_UPDATED,
-    WM_APP_TRACK_UPDATED, WM_APP_UPDATE_CHANGED, WM_TRAY_ICON,
+    create_preview_album_art, to_wide_null, AppEvent, LyricLine, RepeatMode, SyncedLyrics,
+    TrackInfo, WM_APP_LYRICS_UPDATED, WM_APP_SETTINGS_IPC, WM_APP_SHOW_SETTINGS,
+    WM_APP_TIMELINE_UPDATED, WM_APP_TRACK_UPDATED, WM_APP_UPDATE_CHANGED, WM_TRAY_ICON,
 };
 use std::cell::RefCell;
 use std::sync::mpsc::{self, Receiver};
@@ -603,6 +603,10 @@ impl AppState {
                 self.is_light_theme,
                 self.accent_rgb,
                 triplet,
+                self.track.shuffle_active,
+                self.track.shuffle_enabled,
+                self.track.repeat_mode,
+                self.track.repeat_enabled,
                 self.appearance.reduced_motion,
                 self.high_contrast,
             );
@@ -1754,6 +1758,10 @@ fn main() {
                 thumbnail_bytes: Some(sample_art),
                 is_active: true,
                 source_app_token: "spotify".into(),
+                shuffle_active: false,
+                shuffle_enabled: true,
+                repeat_mode: RepeatMode::Track,
+                repeat_enabled: true,
             };
             state.lyrics = Some(sample_lyrics);
             state.flyout.volume_muted = false;

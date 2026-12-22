@@ -1,5 +1,5 @@
 use crate::settings::{self, FilterMode};
-use crate::state::{to_wide_null, AppEvent, TrackInfo};
+use crate::state::{to_wide_null, AppEvent, RepeatMode, TrackInfo};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -10,6 +10,7 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession, GlobalSystemMediaTransportControlsSessionManager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
 };
+use windows::Media::MediaPlaybackAutoRepeatMode;
 use windows::Storage::Streams::DataReader;
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
@@ -26,6 +27,8 @@ pub enum SmtcCommand {
     TogglePlayPause,
     SkipNext,
     SkipPrevious,
+    ToggleShuffle,
+    CycleRepeat,
     SeekMs(i64),
     FocusActiveApp,
     Refresh,
@@ -327,6 +330,60 @@ impl SessionTracker {
         }
     }
 
+    fn toggle_shuffle(&mut self, cmd_tx: &Sender<SmtcCommand>) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let Ok(pb_info) = session.GetPlaybackInfo() else {
+            return;
+        };
+        let enabled = pb_info
+            .Controls()
+            .ok()
+            .and_then(|c| c.IsShuffleEnabled().ok())
+            .unwrap_or(false);
+        if !enabled {
+            return;
+        }
+        let current = pb_info
+            .IsShuffleActive()
+            .ok()
+            .and_then(|r| r.Value().ok())
+            .unwrap_or(false);
+        let _ = session
+            .TryChangeShuffleActiveAsync(!current)
+            .and_then(|op| op.get());
+        self.refresh(cmd_tx);
+    }
+
+    fn cycle_repeat(&mut self, cmd_tx: &Sender<SmtcCommand>) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let Ok(pb_info) = session.GetPlaybackInfo() else {
+            return;
+        };
+        let enabled = pb_info
+            .Controls()
+            .ok()
+            .and_then(|c| c.IsRepeatEnabled().ok())
+            .unwrap_or(false);
+        if !enabled {
+            return;
+        }
+        let current = pb_info
+            .AutoRepeatMode()
+            .ok()
+            .and_then(|r| r.Value().ok())
+            .map(repeat_mode_from_win)
+            .unwrap_or(RepeatMode::None);
+        let next = repeat_mode_to_win(current.next());
+        let _ = session
+            .TryChangeAutoRepeatModeAsync(next)
+            .and_then(|op| op.get());
+        self.refresh(cmd_tx);
+    }
+
     fn refresh(&mut self, cmd_tx: &Sender<SmtcCommand>) {
         let snap = ProcessSnapshot::capture();
         self.discover_sessions(snap);
@@ -465,6 +522,33 @@ impl SessionTracker {
         self.last_is_playing = is_playing;
         self.last_active = true;
 
+        let controls = pb_info.Controls().ok();
+        let shuffle_enabled = controls
+            .as_ref()
+            .and_then(|c| c.IsShuffleEnabled().ok())
+            .unwrap_or(false);
+        let repeat_enabled = controls
+            .as_ref()
+            .and_then(|c| c.IsRepeatEnabled().ok())
+            .unwrap_or(false);
+        let shuffle_active = pb_info
+            .IsShuffleActive()
+            .ok()
+            .and_then(|r| r.Value().ok())
+            .unwrap_or(false);
+        let repeat_mode = pb_info
+            .AutoRepeatMode()
+            .ok()
+            .and_then(|r| r.Value().ok())
+            .map(repeat_mode_from_win)
+            .unwrap_or(RepeatMode::None);
+        let (shuffle_active, repeat_mode) = effective_playback_state(
+            shuffle_enabled,
+            repeat_enabled,
+            shuffle_active,
+            repeat_mode,
+        );
+
         let info = TrackInfo {
             title,
             artist,
@@ -476,6 +560,10 @@ impl SessionTracker {
             thumbnail_bytes: self.cached_thumb.clone(),
             is_active: true,
             source_app_token: self.last_source_token.clone(),
+            shuffle_active,
+            shuffle_enabled,
+            repeat_mode,
+            repeat_enabled,
         };
 
         let _ = self.event_tx.send(AppEvent::TrackChanged(info));
@@ -563,6 +651,12 @@ pub fn start_smtc_service(
                         if let Some(s) = &tracker.session {
                             let _ = s.TrySkipPreviousAsync().and_then(|op| op.get());
                         }
+                    }
+                    Ok(SmtcCommand::ToggleShuffle) => {
+                        tracker.toggle_shuffle(&tx_for_callbacks);
+                    }
+                    Ok(SmtcCommand::CycleRepeat) => {
+                        tracker.cycle_repeat(&tx_for_callbacks);
                     }
                     Ok(SmtcCommand::SeekMs(ms)) => {
                         let clamped = if tracker.last_dur_ms > 0 {
@@ -709,6 +803,40 @@ pub fn focus_app_window(app_token: &str) {
     }
 }
 
+pub(crate) fn repeat_mode_from_win(mode: MediaPlaybackAutoRepeatMode) -> RepeatMode {
+    if mode == MediaPlaybackAutoRepeatMode::Track {
+        RepeatMode::Track
+    } else if mode == MediaPlaybackAutoRepeatMode::List {
+        RepeatMode::List
+    } else {
+        RepeatMode::None
+    }
+}
+
+pub(crate) fn repeat_mode_to_win(mode: RepeatMode) -> MediaPlaybackAutoRepeatMode {
+    match mode {
+        RepeatMode::None => MediaPlaybackAutoRepeatMode::None,
+        RepeatMode::Track => MediaPlaybackAutoRepeatMode::Track,
+        RepeatMode::List => MediaPlaybackAutoRepeatMode::List,
+    }
+}
+
+fn effective_playback_state(
+    shuffle_enabled: bool,
+    repeat_enabled: bool,
+    shuffle_active: bool,
+    repeat_mode: RepeatMode,
+) -> (bool, RepeatMode) {
+    (
+        shuffle_enabled && shuffle_active,
+        if repeat_enabled {
+            repeat_mode
+        } else {
+            RepeatMode::None
+        },
+    )
+}
+
 pub(crate) fn is_spotify_ghost(
     raw_aumid: &str,
     attached_as_spotify_cef: bool,
@@ -816,5 +944,43 @@ mod tests {
         // Explicit Spotify AUMIDs always detect ghost when Spotify exits
         assert!(is_spotify_ghost("Spotify.exe", false, false));
         assert!(!is_spotify_ghost("Spotify.exe", false, true));
+    }
+
+    #[test]
+    fn repeat_mode_cycle_order() {
+        assert_eq!(RepeatMode::None.next(), RepeatMode::List);
+        assert_eq!(RepeatMode::List.next(), RepeatMode::Track);
+        assert_eq!(RepeatMode::Track.next(), RepeatMode::None);
+    }
+
+    #[test]
+    fn repeat_mode_windows_mapping_round_trips() {
+        for mode in [RepeatMode::None, RepeatMode::List, RepeatMode::Track] {
+            assert_eq!(repeat_mode_from_win(repeat_mode_to_win(mode)), mode);
+        }
+        assert_eq!(
+            repeat_mode_from_win(MediaPlaybackAutoRepeatMode(99)),
+            RepeatMode::None
+        );
+    }
+
+    #[test]
+    fn unsupported_capabilities_suppress_state() {
+        assert_eq!(
+            effective_playback_state(false, false, true, RepeatMode::Track),
+            (false, RepeatMode::None)
+        );
+        assert_eq!(
+            effective_playback_state(true, true, true, RepeatMode::List),
+            (true, RepeatMode::List)
+        );
+        assert_eq!(
+            effective_playback_state(true, false, true, RepeatMode::Track),
+            (true, RepeatMode::None)
+        );
+        assert_eq!(
+            effective_playback_state(false, true, true, RepeatMode::List),
+            (false, RepeatMode::List)
+        );
     }
 }

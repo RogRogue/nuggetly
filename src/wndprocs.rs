@@ -352,6 +352,8 @@ pub(crate) unsafe extern "system" fn flyout_wndproc(
                     app.flyout.press_prev = false;
                     app.flyout.press_play = false;
                     app.flyout.press_next = false;
+                    app.flyout.press_shuffle = false;
+                    app.flyout.press_repeat = false;
                     app.flyout.press_mute = false;
                     app.flyout.press_lyric = None;
                     app.render_all();
@@ -385,7 +387,13 @@ pub(crate) unsafe extern "system" fn flyout_wndproc(
                 }
                 let (x, y) = mouse_xy_dip(lparam, app.flyout.scale);
                 let targets = app.current_flyout_lyric_targets();
-                let hover_changed = app.flyout.update_hover(x, y, &targets);
+                let hover_changed = app.flyout.update_hover(
+                    x,
+                    y,
+                    &targets,
+                    app.track.shuffle_enabled,
+                    app.track.repeat_enabled,
+                );
                 let drag_changed = match app.flyout.drag {
                     Some(FlyoutDrag::Progress(_)) => {
                         let ratio = FlyoutWindow::progress_ratio_at(x);
@@ -440,18 +448,28 @@ pub(crate) unsafe extern "system" fn flyout_wndproc(
                 app.flyout.press_prev = false;
                 app.flyout.press_play = false;
                 app.flyout.press_next = false;
+                app.flyout.press_shuffle = false;
+                app.flyout.press_repeat = false;
                 app.flyout.press_lyric = None;
                 app.flyout.press_mute = FlyoutWindow::hit_mute(x, y);
 
                 if let Some(ratio) = FlyoutWindow::hit_progress(x, y) {
                     app.flyout.start_drag(FlyoutDrag::Progress(ratio));
                 } else {
+                    app.flyout.press_shuffle = app.track.shuffle_enabled
+                        && point_in_rect(
+                            x,
+                            y,
+                            renderer::flyout_shuffle_rect(FLYOUT_WIDTH_DIP),
+                        );
                     app.flyout.press_prev =
                         point_in_rect(x, y, renderer::flyout_prev_rect(FLYOUT_WIDTH_DIP));
                     app.flyout.press_play =
                         point_in_rect(x, y, renderer::flyout_play_rect(FLYOUT_WIDTH_DIP));
                     app.flyout.press_next =
                         point_in_rect(x, y, renderer::flyout_next_rect(FLYOUT_WIDTH_DIP));
+                    app.flyout.press_repeat = app.track.repeat_enabled
+                        && point_in_rect(x, y, renderer::flyout_repeat_rect(FLYOUT_WIDTH_DIP));
                     let targets = app.current_flyout_lyric_targets();
                     app.flyout.press_lyric = app
                         .flyout
@@ -480,17 +498,30 @@ pub(crate) unsafe extern "system" fn flyout_wndproc(
                     return Some(LRESULT(0));
                 }
 
+                let ws = app.flyout.press_shuffle;
                 let wp = app.flyout.press_prev;
                 let wpl = app.flyout.press_play;
                 let wn = app.flyout.press_next;
+                let wr = app.flyout.press_repeat;
                 let wmute = app.flyout.press_mute;
                 let wlyric = app.flyout.press_lyric.take();
                 app.flyout.press_prev = false;
                 app.flyout.press_play = false;
                 app.flyout.press_next = false;
+                app.flyout.press_shuffle = false;
+                app.flyout.press_repeat = false;
                 app.flyout.press_mute = false;
 
-                if wp && point_in_rect(x, y, renderer::flyout_prev_rect(FLYOUT_WIDTH_DIP)) {
+                if ws
+                    && app.track.shuffle_enabled
+                    && point_in_rect(x, y, renderer::flyout_shuffle_rect(FLYOUT_WIDTH_DIP))
+                {
+                    if app.preview_mode {
+                        app.track.shuffle_active = !app.track.shuffle_active;
+                    } else if let Some(ref s) = app.smtc {
+                        s.send(SmtcCommand::ToggleShuffle);
+                    }
+                } else if wp && point_in_rect(x, y, renderer::flyout_prev_rect(FLYOUT_WIDTH_DIP)) {
                     if let Some(ref s) = app.smtc {
                         s.send(SmtcCommand::SkipPrevious);
                     }
@@ -503,6 +534,15 @@ pub(crate) unsafe extern "system" fn flyout_wndproc(
                 } else if wn && point_in_rect(x, y, renderer::flyout_next_rect(FLYOUT_WIDTH_DIP)) {
                     if let Some(ref s) = app.smtc {
                         s.send(SmtcCommand::SkipNext);
+                    }
+                } else if wr
+                    && app.track.repeat_enabled
+                    && point_in_rect(x, y, renderer::flyout_repeat_rect(FLYOUT_WIDTH_DIP))
+                {
+                    if app.preview_mode {
+                        app.track.repeat_mode = app.track.repeat_mode.next();
+                    } else if let Some(ref s) = app.smtc {
+                        s.send(SmtcCommand::CycleRepeat);
                     }
                 } else if wmute && FlyoutWindow::hit_mute(x, y) {
                     app.toggle_flyout_mute();

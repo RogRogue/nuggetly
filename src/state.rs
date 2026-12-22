@@ -11,6 +11,25 @@ pub const WM_APP_UPDATE_CHANGED: u32 = WM_APP + 13;
 pub const WM_APP_SHOW_SETTINGS: u32 = WM_APP + 14;
 pub const WM_APP_SETTINGS_IPC: u32 = WM_APP + 15;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum RepeatMode {
+    #[default]
+    None,
+    Track,
+    List,
+}
+
+impl RepeatMode {
+    /// UX cycle order: off -> repeat list -> repeat track -> off.
+    pub fn next(self) -> Self {
+        match self {
+            Self::None => Self::List,
+            Self::List => Self::Track,
+            Self::Track => Self::None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct TrackInfo {
     pub title: String,
@@ -23,6 +42,10 @@ pub struct TrackInfo {
     pub thumbnail_bytes: Option<Arc<Vec<u8>>>,
     pub is_active: bool,
     pub source_app_token: String,
+    pub shuffle_active: bool,
+    pub shuffle_enabled: bool,
+    pub repeat_mode: RepeatMode,
+    pub repeat_enabled: bool,
 }
 
 impl TrackInfo {
@@ -38,6 +61,10 @@ impl TrackInfo {
             thumbnail_bytes: None,
             is_active: false,
             source_app_token: String::new(),
+            shuffle_active: false,
+            shuffle_enabled: false,
+            repeat_mode: RepeatMode::None,
+            repeat_enabled: false,
         }
     }
 

@@ -1,4 +1,4 @@
-use crate::state::{format_time_ms, to_wide_null};
+use crate::state::{format_time_ms, to_wide_null, RepeatMode};
 use std::time::Instant;
 use windows::core::{Interface, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
@@ -1343,6 +1343,8 @@ pub fn draw_taskbar_widget(
                 p.hover_prev,
                 p.press_prev,
                 false,
+                true,
+                false,
                 ink,
                 &palette,
             );
@@ -1357,6 +1359,8 @@ pub fn draw_taskbar_widget(
                 p.hover_play,
                 p.press_play,
                 false,
+                true,
+                false,
                 ink,
                 &palette,
             );
@@ -1370,6 +1374,8 @@ pub fn draw_taskbar_widget(
                 icon_fmt,
                 p.hover_next,
                 p.press_next,
+                false,
+                true,
                 false,
                 ink,
                 &palette,
@@ -1490,6 +1496,14 @@ pub struct FlyoutDrawParams<'a> {
     pub press_play: bool,
     pub hover_next: bool,
     pub press_next: bool,
+    pub hover_shuffle: bool,
+    pub press_shuffle: bool,
+    pub hover_repeat: bool,
+    pub press_repeat: bool,
+    pub shuffle_active: bool,
+    pub shuffle_enabled: bool,
+    pub repeat_mode: RepeatMode,
+    pub repeat_enabled: bool,
     pub volume_muted: bool,
     pub hover_mute: bool,
     pub press_mute: bool,
@@ -1554,6 +1568,17 @@ pub fn flyout_progress_hit_rect(width_dip: f32) -> D2D_RECT_F {
     }
 }
 
+pub fn flyout_shuffle_rect(width_dip: f32) -> D2D_RECT_F {
+    let prev = flyout_prev_rect(width_dip);
+    let left = prev.left - 12.0 - 36.0;
+    D2D_RECT_F {
+        left,
+        top: 134.0,
+        right: left + 36.0,
+        bottom: 166.0,
+    }
+}
+
 pub fn flyout_prev_rect(width_dip: f32) -> D2D_RECT_F {
     let play_left = (width_dip - 42.0) * 0.5;
     let left = play_left - 12.0 - 36.0;
@@ -1586,11 +1611,22 @@ pub fn flyout_next_rect(width_dip: f32) -> D2D_RECT_F {
     }
 }
 
+pub fn flyout_repeat_rect(width_dip: f32) -> D2D_RECT_F {
+    let next = flyout_next_rect(width_dip);
+    let left = next.right + 12.0;
+    D2D_RECT_F {
+        left,
+        top: 134.0,
+        right: left + 36.0,
+        bottom: 166.0,
+    }
+}
+
 pub fn flyout_mute_rect() -> D2D_RECT_F {
     D2D_RECT_F {
-        left: 267.0,
+        left: 326.0,
         top: 138.0,
-        right: 291.0,
+        right: 350.0,
         bottom: 162.0,
     }
 }
@@ -1919,12 +1955,28 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
         // Transport controls
         draw_icon_button(
             rt,
+            flyout_shuffle_rect(p.width_dip),
+            6.0,
+            "\u{E8B1}",
+            &ctx.fmt_fl_icon_sm,
+            p.hover_shuffle,
+            p.press_shuffle,
+            false,
+            p.shuffle_enabled,
+            p.shuffle_active,
+            ink,
+            &palette,
+        );
+        draw_icon_button(
+            rt,
             flyout_prev_rect(p.width_dip),
             6.0,
             "\u{E892}",
             &ctx.fmt_fl_icon_sm,
             p.hover_prev,
             p.press_prev,
+            false,
+            true,
             false,
             ink,
             &palette,
@@ -1938,6 +1990,8 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
             p.hover_play,
             p.press_play,
             true,
+            true,
+            false,
             ink,
             &palette,
         );
@@ -1950,6 +2004,26 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
             p.hover_next,
             p.press_next,
             false,
+            true,
+            false,
+            ink,
+            &palette,
+        );
+        draw_icon_button(
+            rt,
+            flyout_repeat_rect(p.width_dip),
+            6.0,
+            if p.repeat_mode == RepeatMode::Track {
+                "\u{E8ED}"
+            } else {
+                "\u{E8EE}"
+            },
+            &ctx.fmt_fl_icon_sm,
+            p.hover_repeat,
+            p.press_repeat,
+            false,
+            p.repeat_enabled,
+            p.repeat_mode != RepeatMode::None,
             ink,
             &palette,
         );
@@ -1967,6 +2041,8 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
             &ctx.fmt_fl_icon_sm,
             p.hover_mute,
             p.press_mute,
+            false,
+            true,
             false,
             ink,
             &palette,
@@ -2253,6 +2329,7 @@ fn draw_rounded_cover(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_icon_button(
     rt: &ID2D1RenderTarget,
     rect: D2D_RECT_F,
@@ -2262,6 +2339,8 @@ fn draw_icon_button(
     hovered: bool,
     pressed: bool,
     primary: bool,
+    enabled: bool,
+    active: bool,
     ink: f32,
     palette: &UiPalette,
 ) {
@@ -2272,8 +2351,12 @@ fn draw_icon_button(
             radiusY: radius,
         };
         if palette.high_contrast {
-            let active = pressed || hovered;
-            if active {
+            if !enabled {
+                draw_simple_text(rt, glyph, fmt, palette.border(1.0), rect);
+                return;
+            }
+            let highlighted = active || pressed || hovered;
+            if highlighted {
                 if let Ok(bg) = solid_brush(rt, palette.highlight()) {
                     rt.FillRoundedRectangle(&rrect, &bg);
                 }
@@ -2283,12 +2366,30 @@ fn draw_icon_button(
                     rt.DrawRoundedRectangle(&rrect, &bd, 1.0, None);
                 }
             }
-            let glyph_color = if active {
+            let glyph_color = if highlighted {
                 palette.highlight_text()
             } else {
                 palette.text(1.0)
             };
             draw_simple_text(rt, glyph, fmt, glyph_color, rect);
+            return;
+        }
+        if !enabled {
+            draw_simple_text(rt, glyph, fmt, palette.text(0.28), rect);
+            return;
+        }
+        if active {
+            let bg_alpha = if pressed {
+                0.12
+            } else if hovered {
+                0.24
+            } else {
+                0.18
+            };
+            if let Ok(bg) = solid_brush(rt, palette.accent(bg_alpha)) {
+                rt.FillRoundedRectangle(&rrect, &bg);
+            }
+            draw_simple_text(rt, glyph, fmt, palette.accent(1.0), rect);
             return;
         }
         let bg_alpha = if primary {
@@ -2731,13 +2832,25 @@ mod tests {
         assert_eq!(mute.right - mute.left, 24.0);
         assert_eq!(mute.bottom - mute.top, 24.0);
 
-        let play = flyout_play_rect(364.0);
-        let next = flyout_next_rect(364.0);
-        assert!(mute.left > next.right);
+        let w = 364.0;
+        let shuffle = flyout_shuffle_rect(w);
+        let prev = flyout_prev_rect(w);
+        let play = flyout_play_rect(w);
+        let next = flyout_next_rect(w);
+        let repeat = flyout_repeat_rect(w);
+        assert!(shuffle.left >= 14.0);
+        assert!(shuffle.right < prev.left);
+        assert!(prev.right < play.left);
+        assert!(play.right < next.left);
+        assert!(next.right < repeat.left);
+        assert!(mute.left > repeat.right);
         assert!(mute.top >= play.top && mute.bottom <= play.bottom);
-        assert!(mute.right <= 364.0 - 14.0);
+        assert!((mute.right - (w - 14.0)).abs() < 1e-4);
+        // Shuffle and repeat flank the centered transport group symmetrically.
+        assert!((shuffle.left - (w - repeat.right)).abs() < 1e-4);
+        assert_eq!(shuffle.bottom - shuffle.top, repeat.bottom - repeat.top);
 
-        let first_lyric = flyout_lyric_row_rect(364.0, 0);
+        let first_lyric = flyout_lyric_row_rect(w, 0);
         assert!(first_lyric.top > mute.bottom);
     }
 

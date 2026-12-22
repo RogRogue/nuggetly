@@ -1,9 +1,10 @@
 use crate::renderer::{
     draw_flyout, flyout_cover_rect, flyout_lyric_row_rect, flyout_mute_rect, flyout_next_rect,
-    flyout_play_rect, flyout_prev_rect, flyout_progress_hit_rect, point_in_rect, FlyoutDrawParams,
-    LayeredSurface, MarqueeState, RenderContext,
+    flyout_play_rect, flyout_prev_rect, flyout_progress_hit_rect, flyout_repeat_rect,
+    flyout_shuffle_rect, point_in_rect, FlyoutDrawParams, LayeredSurface, MarqueeState,
+    RenderContext,
 };
-use crate::state::to_wide_null;
+use crate::state::{to_wide_null, RepeatMode};
 use std::ffi::c_void;
 use std::time::Instant;
 use windows::core::{s, PCWSTR};
@@ -69,6 +70,10 @@ pub struct FlyoutWindow {
     pub press_play: bool,
     pub hover_next: bool,
     pub press_next: bool,
+    pub hover_shuffle: bool,
+    pub press_shuffle: bool,
+    pub hover_repeat: bool,
+    pub press_repeat: bool,
     pub hover_lyric: Option<usize>,
     pub press_lyric: Option<(usize, i64)>,
     pub hover_mute: bool,
@@ -158,6 +163,10 @@ impl FlyoutWindow {
                 press_play: false,
                 hover_next: false,
                 press_next: false,
+                hover_shuffle: false,
+                press_shuffle: false,
+                hover_repeat: false,
+                press_repeat: false,
                 hover_lyric: None,
                 press_lyric: None,
                 hover_mute: false,
@@ -258,6 +267,10 @@ impl FlyoutWindow {
         self.press_play = false;
         self.hover_next = false;
         self.press_next = false;
+        self.hover_shuffle = false;
+        self.press_shuffle = false;
+        self.hover_repeat = false;
+        self.press_repeat = false;
         self.hover_lyric = None;
         self.press_lyric = None;
         self.hover_mute = false;
@@ -313,6 +326,10 @@ impl FlyoutWindow {
         is_light: bool,
         accent_rgb: Option<(f32, f32, f32)>,
         flyout_lyrics: Option<[&str; 5]>,
+        shuffle_active: bool,
+        shuffle_enabled: bool,
+        repeat_mode: RepeatMode,
+        repeat_enabled: bool,
         reduced_motion: bool,
         high_contrast: bool,
     ) -> bool {
@@ -363,6 +380,14 @@ impl FlyoutWindow {
                 press_play: self.press_play,
                 hover_next: self.hover_next,
                 press_next: self.press_next,
+                hover_shuffle: self.hover_shuffle,
+                press_shuffle: self.press_shuffle,
+                hover_repeat: self.hover_repeat,
+                press_repeat: self.press_repeat,
+                shuffle_active,
+                shuffle_enabled,
+                repeat_mode,
+                repeat_enabled,
                 volume_muted: self.volume_muted,
                 hover_mute: self.hover_mute,
                 press_mute: self.press_mute,
@@ -431,11 +456,17 @@ impl FlyoutWindow {
         x_dip: f32,
         y_dip: f32,
         lyric_targets: &[Option<i64>; 5],
+        shuffle_enabled: bool,
+        repeat_enabled: bool,
     ) -> bool {
         let hp = point_in_rect(x_dip, y_dip, flyout_progress_hit_rect(FLYOUT_WIDTH_DIP));
         let hprev = point_in_rect(x_dip, y_dip, flyout_prev_rect(FLYOUT_WIDTH_DIP));
         let hplay = point_in_rect(x_dip, y_dip, flyout_play_rect(FLYOUT_WIDTH_DIP));
         let hnext = point_in_rect(x_dip, y_dip, flyout_next_rect(FLYOUT_WIDTH_DIP));
+        let hshuffle = shuffle_enabled
+            && point_in_rect(x_dip, y_dip, flyout_shuffle_rect(FLYOUT_WIDTH_DIP));
+        let hrepeat =
+            repeat_enabled && point_in_rect(x_dip, y_dip, flyout_repeat_rect(FLYOUT_WIDTH_DIP));
         let hmute = point_in_rect(x_dip, y_dip, flyout_mute_rect());
         let hlyric = self.hit_lyric_slot(x_dip, y_dip, lyric_targets);
 
@@ -443,6 +474,8 @@ impl FlyoutWindow {
             || hprev != self.hover_prev
             || hplay != self.hover_play
             || hnext != self.hover_next
+            || hshuffle != self.hover_shuffle
+            || hrepeat != self.hover_repeat
             || hmute != self.hover_mute
             || hlyric != self.hover_lyric;
 
@@ -451,6 +484,8 @@ impl FlyoutWindow {
         self.hover_prev = hprev;
         self.hover_play = hplay;
         self.hover_next = hnext;
+        self.hover_shuffle = hshuffle;
+        self.hover_repeat = hrepeat;
         self.hover_mute = hmute;
         self.hover_lyric = hlyric;
         changed
@@ -462,6 +497,8 @@ impl FlyoutWindow {
             || self.hover_prev
             || self.hover_play
             || self.hover_next
+            || self.hover_shuffle
+            || self.hover_repeat
             || self.hover_mute
             || self.hover_lyric.is_some()
             || self.drag.is_some()
@@ -475,6 +512,10 @@ impl FlyoutWindow {
             || self.press_play
             || self.hover_next
             || self.press_next
+            || self.hover_shuffle
+            || self.press_shuffle
+            || self.hover_repeat
+            || self.press_repeat
             || self.hover_mute
             || self.press_mute
             || self.hover_lyric.is_some()
@@ -487,6 +528,10 @@ impl FlyoutWindow {
         self.press_play = false;
         self.hover_next = false;
         self.press_next = false;
+        self.hover_shuffle = false;
+        self.press_shuffle = false;
+        self.hover_repeat = false;
+        self.press_repeat = false;
         self.hover_mute = false;
         self.press_mute = false;
         self.hover_lyric = None;

@@ -136,6 +136,10 @@ pub struct Strings {
     pub toast_update_error: &'static str,
     pub menu_settings: &'static str,
     pub menu_update_install: &'static str,
+    pub shuffle_label: &'static str,
+    pub repeat_label: &'static str,
+    pub repeat_one_label: &'static str,
+    pub focus_app_label: &'static str,
 }
 
 const TR: Strings = Strings {
@@ -270,6 +274,10 @@ const TR: Strings = Strings {
     toast_update_error: "Güncelleme işlemi başarısız oldu",
     menu_settings: "Ayarlar",
     menu_update_install: "Güncellemeyi yükle",
+    shuffle_label: "Karıştır",
+    repeat_label: "Tekrar",
+    repeat_one_label: "Tek şarkıyı tekrarla",
+    focus_app_label: "Medya uygulamasını öne getir",
 };
 
 const EN: Strings = Strings {
@@ -404,6 +412,10 @@ const EN: Strings = Strings {
     toast_update_error: "Update failed",
     menu_settings: "Settings",
     menu_update_install: "Install update",
+    shuffle_label: "Shuffle",
+    repeat_label: "Repeat",
+    repeat_one_label: "Repeat one",
+    focus_app_label: "Bring media app to front",
 };
 
 static LANG_OVERRIDE: AtomicU8 = AtomicU8::new(255); // 255 = uninitialized
