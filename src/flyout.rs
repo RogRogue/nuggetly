@@ -1,7 +1,7 @@
 use crate::renderer::{
     draw_flyout, flyout_cover_rect, flyout_lyric_row_rect, flyout_mute_rect, flyout_next_rect,
-    flyout_play_rect, flyout_prev_rect, flyout_progress_hit_rect, point_in_rect,
-    FlyoutDrawParams, LayeredSurface, MarqueeState, RenderContext,
+    flyout_play_rect, flyout_prev_rect, flyout_progress_hit_rect, point_in_rect, FlyoutDrawParams,
+    LayeredSurface, MarqueeState, RenderContext,
 };
 use crate::state::to_wide_null;
 use std::ffi::c_void;
@@ -82,7 +82,12 @@ pub struct FlyoutWindow {
 impl FlyoutWindow {
     pub fn new(
         ctx: &RenderContext,
-        wndproc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> windows::Win32::Foundation::LRESULT,
+        wndproc: unsafe extern "system" fn(
+            HWND,
+            u32,
+            WPARAM,
+            LPARAM,
+        ) -> windows::Win32::Foundation::LRESULT,
         keep_open_preview: bool,
     ) -> windows::core::Result<Self> {
         unsafe {
@@ -203,7 +208,10 @@ impl FlyoutWindow {
         let w_px = (FLYOUT_WIDTH_DIP * scale).round() as i32;
         let h_px = (self.height_dip * scale).round() as i32;
 
-        if (scale - self.scale).abs() > 0.01 || self.surface.width != w_px || self.surface.height != h_px {
+        if (scale - self.scale).abs() > 0.01
+            || self.surface.width != w_px
+            || self.surface.height != h_px
+        {
             if let Ok(mut new_surface) = LayeredSurface::new(ctx, w_px, h_px, dpi) {
                 new_surface.set_cover(ctx, cover_bytes, 192);
                 self.surface = new_surface;
@@ -418,7 +426,12 @@ impl FlyoutWindow {
         None
     }
 
-    pub fn update_hover(&mut self, x_dip: f32, y_dip: f32, lyric_targets: &[Option<i64>; 5]) -> bool {
+    pub fn update_hover(
+        &mut self,
+        x_dip: f32,
+        y_dip: f32,
+        lyric_targets: &[Option<i64>; 5],
+    ) -> bool {
         let hp = point_in_rect(x_dip, y_dip, flyout_progress_hit_rect(FLYOUT_WIDTH_DIP));
         let hprev = point_in_rect(x_dip, y_dip, flyout_prev_rect(FLYOUT_WIDTH_DIP));
         let hplay = point_in_rect(x_dip, y_dip, flyout_play_rect(FLYOUT_WIDTH_DIP));
@@ -538,8 +551,11 @@ pub(crate) fn enable_blur_behind(hwnd: HWND) {
 
 pub(crate) fn get_taskbar_dpi() -> f32 {
     unsafe {
-        let tray = FindWindowW(PCWSTR(to_wide_null("Shell_TrayWnd").as_ptr()), PCWSTR::null())
-            .unwrap_or_default();
+        let tray = FindWindowW(
+            PCWSTR(to_wide_null("Shell_TrayWnd").as_ptr()),
+            PCWSTR::null(),
+        )
+        .unwrap_or_default();
         if !tray.0.is_null() {
             let dpi = GetDpiForWindow(tray) as f32;
             if dpi > 0.0 {

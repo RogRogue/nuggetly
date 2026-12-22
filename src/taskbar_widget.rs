@@ -95,7 +95,12 @@ pub struct TaskbarWidget {
 impl TaskbarWidget {
     pub fn new(
         ctx: &RenderContext,
-        wndproc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> windows::Win32::Foundation::LRESULT,
+        wndproc: unsafe extern "system" fn(
+            HWND,
+            u32,
+            WPARAM,
+            LPARAM,
+        ) -> windows::Win32::Foundation::LRESULT,
         tray_hwnd: HWND,
     ) -> windows::core::Result<Self> {
         unsafe {
@@ -270,7 +275,9 @@ impl TaskbarWidget {
         };
         let height_dip = if compact {
             match tray_dip {
-                Some(h) if small_detected => (h - 4.0).clamp(SMALL_MIN_HEIGHT_DIP, SMALL_MAX_HEIGHT_DIP),
+                Some(h) if small_detected => {
+                    (h - 4.0).clamp(SMALL_MIN_HEIGHT_DIP, SMALL_MAX_HEIGHT_DIP)
+                }
                 _ => SMALL_WIDGET_HEIGHT_DIP,
             }
         } else {
@@ -341,7 +348,10 @@ impl TaskbarWidget {
         let scale = dpi / 96.0;
         let w_px = (self.hit_width_dip * scale).round() as i32;
         let h_px = (self.height_dip * scale).round() as i32;
-        if (scale - self.scale).abs() > 0.01 || self.surface.width != w_px || self.surface.height != h_px {
+        if (scale - self.scale).abs() > 0.01
+            || self.surface.width != w_px
+            || self.surface.height != h_px
+        {
             if let Ok(mut ns) = LayeredSurface::new(ctx, w_px, h_px, dpi) {
                 ns.set_cover(ctx, cover_bytes, 64);
                 self.surface = ns;
@@ -351,7 +361,12 @@ impl TaskbarWidget {
         }
     }
 
-    pub fn sync_parent_and_position(&mut self, ctx: &RenderContext, has_active_track: bool, cover_bytes: Option<&[u8]>) -> bool {
+    pub fn sync_parent_and_position(
+        &mut self,
+        ctx: &RenderContext,
+        has_active_track: bool,
+        cover_bytes: Option<&[u8]>,
+    ) -> bool {
         if self.hidden_for_fullscreen {
             self.hide();
             return false;
@@ -423,7 +438,10 @@ impl TaskbarWidget {
                 && w_px == self.last_w_px
                 && h_px == self.last_h_px;
             let already_top_vis = IsWindowVisible(self.hwnd).as_bool()
-                && GetWindow(self.hwnd, GW_HWNDPREV).unwrap_or_default().0.is_null();
+                && GetWindow(self.hwnd, GW_HWNDPREV)
+                    .unwrap_or_default()
+                    .0
+                    .is_null();
 
             if !rect_unchanged || !already_top_vis {
                 self.last_left_px = left_px;
@@ -578,7 +596,8 @@ impl TaskbarWidget {
                 0.16
             };
             let t = (start.elapsed().as_secs_f32() / dur).clamp(0.0, 1.0);
-            self.hover_alpha = self.hover_anim_from + (self.hover_anim_target - self.hover_anim_from) * t;
+            self.hover_alpha =
+                self.hover_anim_from + (self.hover_anim_target - self.hover_anim_from) * t;
             if t < 1.0 {
                 needs_anim = true;
             } else {
@@ -693,8 +712,11 @@ impl Drop for TaskbarWidget {
 
 fn find_tray() -> HWND {
     unsafe {
-        FindWindowW(PCWSTR(to_wide_null(PRIMARY_TASKBAR_CLASS).as_ptr()), PCWSTR::null())
-            .unwrap_or_default()
+        FindWindowW(
+            PCWSTR(to_wide_null(PRIMARY_TASKBAR_CLASS).as_ptr()),
+            PCWSTR::null(),
+        )
+        .unwrap_or_default()
     }
 }
 
@@ -707,7 +729,12 @@ pub struct TaskbarHost {
 
 impl TaskbarHost {
     pub fn new(
-        wndproc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> windows::Win32::Foundation::LRESULT,
+        wndproc: unsafe extern "system" fn(
+            HWND,
+            u32,
+            WPARAM,
+            LPARAM,
+        ) -> windows::Win32::Foundation::LRESULT,
     ) -> windows::core::Result<Self> {
         unsafe {
             let hinst = GetModuleHandleW(None)?;
@@ -843,7 +870,10 @@ mod tests {
         let secondary_b = fake_hwnd(3);
         let all = [primary, secondary_a, secondary_b];
 
-        assert_eq!(pick_target_trays(&all, TaskbarTarget::Primary), vec![primary]);
+        assert_eq!(
+            pick_target_trays(&all, TaskbarTarget::Primary),
+            vec![primary]
+        );
         assert_eq!(
             pick_target_trays(&all, TaskbarTarget::Secondary),
             vec![secondary_a, secondary_b]

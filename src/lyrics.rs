@@ -33,7 +33,14 @@ pub struct LyricsHandle {
 }
 
 impl LyricsHandle {
-    pub fn request(&self, title: String, artist: String, album: String, duration_ms: i64, track_key: String) {
+    pub fn request(
+        &self,
+        title: String,
+        artist: String,
+        album: String,
+        duration_ms: i64,
+        track_key: String,
+    ) {
         let gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = self.tx.send(LyricsRequest {
             track_key,
@@ -93,29 +100,35 @@ pub fn start_lyrics_service(notify_hwnd: HWND, event_tx: Sender<AppEvent>) -> Ly
                     if let Ok(content) = fs::read_to_string(path) {
                         if let Some(parsed) = parse_lrc(&content) {
                             if req.generation == gen_worker.load(Ordering::SeqCst) {
-                                send_lyrics(hwnd_bits, &event_tx, req.track_key, Some(Arc::new(parsed)));
+                                send_lyrics(
+                                    hwnd_bits,
+                                    &event_tx,
+                                    req.track_key,
+                                    Some(Arc::new(parsed)),
+                                );
                             }
                             continue;
                         }
                     }
                 }
 
-                let outcome = match fetch_exact(&req.title, &req.artist, &req.album, req.duration_ms) {
-                    FetchOutcome::Found(raw) => FetchOutcome::Found(raw),
-                    first_err => {
-                        if req.generation != gen_worker.load(Ordering::SeqCst) {
-                            continue;
-                        }
-                        match fetch_search_fallback(&req.title, &req.artist, req.duration_ms) {
-                            FetchOutcome::Found(raw) => FetchOutcome::Found(raw),
-                            FetchOutcome::NotFound => match first_err {
+                let outcome =
+                    match fetch_exact(&req.title, &req.artist, &req.album, req.duration_ms) {
+                        FetchOutcome::Found(raw) => FetchOutcome::Found(raw),
+                        first_err => {
+                            if req.generation != gen_worker.load(Ordering::SeqCst) {
+                                continue;
+                            }
+                            match fetch_search_fallback(&req.title, &req.artist, req.duration_ms) {
+                                FetchOutcome::Found(raw) => FetchOutcome::Found(raw),
+                                FetchOutcome::NotFound => match first_err {
+                                    FetchOutcome::TransientError => FetchOutcome::TransientError,
+                                    _ => FetchOutcome::NotFound,
+                                },
                                 FetchOutcome::TransientError => FetchOutcome::TransientError,
-                                _ => FetchOutcome::NotFound,
-                            },
-                            FetchOutcome::TransientError => FetchOutcome::TransientError,
+                            }
                         }
-                    }
-                };
+                    };
 
                 if req.generation != gen_worker.load(Ordering::SeqCst) {
                     continue;
@@ -128,7 +141,12 @@ pub fn start_lyrics_service(notify_hwnd: HWND, event_tx: Sender<AppEvent>) -> Ly
                                 let _ = fs::create_dir_all(dir);
                                 let _ = fs::write(path, raw);
                             }
-                            send_lyrics(hwnd_bits, &event_tx, req.track_key, Some(Arc::new(parsed)));
+                            send_lyrics(
+                                hwnd_bits,
+                                &event_tx,
+                                req.track_key,
+                                Some(Arc::new(parsed)),
+                            );
                         } else {
                             not_found.insert(req.track_key.clone());
                             send_lyrics(hwnd_bits, &event_tx, req.track_key, None);
@@ -220,7 +238,10 @@ fn fetch_search_fallback(title: &str, artist: &str, duration_ms: i64) -> FetchOu
             continue;
         };
         let diff = if target_sec >= 5.0 {
-            entry.duration.map(|d| (d - target_sec).abs()).unwrap_or(0.0)
+            entry
+                .duration
+                .map(|d| (d - target_sec).abs())
+                .unwrap_or(0.0)
         } else {
             0.0
         };
@@ -274,15 +295,7 @@ fn winhttp_get_https(host: &str, path: &str) -> FetchOutcome {
             return FetchOutcome::TransientError;
         }
 
-        let ok = WinHttpSendRequest(
-            h_request,
-            None,
-            None,
-            0,
-            0,
-            0,
-        )
-        .is_ok()
+        let ok = WinHttpSendRequest(h_request, None, None, 0, 0, 0).is_ok()
             && WinHttpReceiveResponse(h_request, std::ptr::null_mut()).is_ok();
 
         let result = if !ok {
@@ -418,7 +431,16 @@ fn parse_timestamp_ms(tag: &str) -> Option<i64> {
 
 fn clean_title(title: &str) -> String {
     let mut s = title.trim().to_string();
-    for sep in [" - remaster", " - radio edit", " - single version", " - live", " (feat.", " (ft.", " (explicit", " [remaster"] {
+    for sep in [
+        " - remaster",
+        " - radio edit",
+        " - single version",
+        " - live",
+        " (feat.",
+        " (ft.",
+        " (explicit",
+        " [remaster",
+    ] {
         if let Some(idx) = s.to_lowercase().find(sep) {
             if idx >= 2 {
                 s.truncate(idx);

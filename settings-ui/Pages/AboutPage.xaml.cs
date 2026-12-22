@@ -26,10 +26,11 @@ public partial class AboutPage : Page
     {
         var isTr = state.Language == "tr" || state.S("nav_general", "General") == "Genel";
 
-        PageTitle.Text = state.S("nav_about", "About");
+        state.SetText(
+            (PageTitle, "nav_about", "About"),
+            (AboutSubtitle, "about_subtitle", "Lightweight Windows 11 taskbar media widget"),
+            (UpdatesHeader, "section_updates", "Updates"));
         VersionBadge.Text = string.IsNullOrWhiteSpace(state.Version) ? string.Empty : $"v{state.Version}";
-        AboutSubtitle.Text = state.S("about_subtitle", "Lightweight Windows 11 taskbar media widget");
-        UpdatesHeader.Text = state.S("section_updates", "Updates");
 
         if (state.TrackActive && !string.IsNullOrWhiteSpace(state.TrackTitle))
         {

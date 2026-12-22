@@ -31,7 +31,10 @@ fn matches_audio_session(session_id_lower: &str, app_token: &str) -> bool {
 /// Enumerates WASAPI render sessions matching `app_token` (falling back to
 /// `spotify.exe` when empty) and invokes `f` for each matching session volume.
 /// Returns `true` if at least one matching session was found.
-unsafe fn for_each_matching_session<F: FnMut(&ISimpleAudioVolume)>(app_token: &str, mut f: F) -> bool {
+unsafe fn for_each_matching_session<F: FnMut(&ISimpleAudioVolume)>(
+    app_token: &str,
+    mut f: F,
+) -> bool {
     let Ok(enumerator): windows::core::Result<IMMDeviceEnumerator> =
         CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
     else {
@@ -103,22 +106,6 @@ pub fn get_app_volume(app_token: &str) -> Option<(u32, bool)> {
         });
     }
     result
-}
-
-/// Sets the WASAPI session volume of the active media app to `pct` (0..=100).
-/// Returns `true` if at least one matching session was updated.
-#[allow(dead_code)]
-pub fn set_app_volume(app_token: &str, pct: u32) -> bool {
-    let volume = (pct.min(100) as f32) / 100.0;
-    let mut updated = false;
-    unsafe {
-        for_each_matching_session(app_token, |vol| {
-            if vol.SetMasterVolume(volume, std::ptr::null()).is_ok() {
-                updated = true;
-            }
-        });
-    }
-    updated
 }
 
 /// Sets the WASAPI session mute state of the active media app.

@@ -41,27 +41,27 @@ public partial class AppearancePage : Page
         _localGuard = true;
         try
         {
-            PageTitle.Text = state.S("nav_appearance", "Appearance");
-            ContentHeader.Text = state.S("section_content", "Content & Layout");
-            StyleHeader.Text = state.S("section_style", "Style & Color");
-
-            LyricsTitle.Text = state.S("show_lyrics", "Show lyrics");
-            LyricsDesc.Text = state.S("lyrics_desc", "Display synchronized lyrics inside the taskbar widget.");
-            ControlsTitle.Text = state.S("show_controls", "Show media controls");
-            ControlsDesc.Text = state.S("controls_desc", "Show previous, play/pause, and next buttons on the taskbar.");
-            CompactSingleLineTitle.Text = state.S("compact_single_line", "Single line in small mode");
-            CompactSingleLineDesc.Text = state.S("compact_single_line_desc", "Show the track title and artist together on a single line in compact layout.");
-            ShowCoverTitle.Text = state.S("show_cover", "Show cover art");
-            ShowCoverDesc.Text = state.S("show_cover_desc", "Display album art inside the taskbar widget.");
-
-            OpacityTitle.Text = state.S("background_opacity", "Background opacity");
-            OpacityDesc.Text = state.S("background_opacity_desc", "Intensity of the resting background capsule on the taskbar widget.");
-            AccentColorTitle.Text = state.S("accent_color", "Accent color");
-            AccentColorDesc.Text = state.S("accent_color_desc", "Choose the accent color for hover borders, volume bar, and flyout.");
-            AccentCoverItem.Content = state.S("accent_from_cover", "From cover");
-            AccentWindowsItem.Content = state.S("accent_windows", "Windows");
-            AccentCustomItem.Content = state.S("accent_custom", "Custom");
-            AccentPresetsLabel.Text = state.S("accent_presets", "Preset colors");
+            state.SetText(
+                (PageTitle, "nav_appearance", "Appearance"),
+                (ContentHeader, "section_content", "Content & Layout"),
+                (StyleHeader, "section_style", "Style & Color"),
+                (LyricsTitle, "show_lyrics", "Show lyrics"),
+                (LyricsDesc, "lyrics_desc", "Display synchronized lyrics inside the taskbar widget."),
+                (ControlsTitle, "show_controls", "Show media controls"),
+                (ControlsDesc, "controls_desc", "Show previous, play/pause, and next buttons on the taskbar."),
+                (CompactSingleLineTitle, "compact_single_line", "Single line in small mode"),
+                (CompactSingleLineDesc, "compact_single_line_desc", "Show the track title and artist together on a single line in compact layout."),
+                (ShowCoverTitle, "show_cover", "Show cover art"),
+                (ShowCoverDesc, "show_cover_desc", "Display album art inside the taskbar widget."),
+                (OpacityTitle, "background_opacity", "Background opacity"),
+                (OpacityDesc, "background_opacity_desc", "Intensity of the resting background capsule on the taskbar widget."),
+                (AccentColorTitle, "accent_color", "Accent color"),
+                (AccentColorDesc, "accent_color_desc", "Choose the accent color for hover borders, volume bar, and flyout."),
+                (AccentPresetsLabel, "accent_presets", "Preset colors"));
+            state.SetContent(
+                (AccentCoverItem, "accent_from_cover", "From cover"),
+                (AccentWindowsItem, "accent_windows", "Windows"),
+                (AccentCustomItem, "accent_custom", "Custom"));
 
             LyricsToggle.IsChecked = state.ShowLyrics;
             ControlsToggle.IsChecked = state.ShowControls;

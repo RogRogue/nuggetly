@@ -87,7 +87,11 @@ fn build_rsrc_coff(icons: &[(u8, Vec<u8>)]) -> Vec<u8> {
     // RT_ICON directory -> ids 1..=count
     push_dir(&mut rsrc, count as u16);
     for i in 0..count {
-        push_entry(&mut rsrc, (i + 1) as u32, SUBDIR | (lang_icon_base + (i as u32) * 24));
+        push_entry(
+            &mut rsrc,
+            (i + 1) as u32,
+            SUBDIR | (lang_icon_base + (i as u32) * 24),
+        );
     }
 
     // RT_GROUP_ICON directory -> id 1

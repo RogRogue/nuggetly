@@ -26,13 +26,15 @@ public partial class MediaPage : Page
         _localGuard = true;
         try
         {
-            PageTitle.Text = state.S("nav_media", "Media Sources");
-            EnableFilterTitle.Text = state.S("enable_filtering", "Enable app filtering");
-            EnableFilterDesc.Text = state.S("enable_filtering_desc", "Control which media apps Nuggetly tracks.");
-            FilterModeTitle.Text = state.S("filter_mode", "Filter mode");
-            FilterModeDesc.Text = state.S("filter_mode_desc", "Allow only selected apps or block selected apps.");
-            ModeWhitelistItem.Content = state.S("whitelist_label", "Whitelist");
-            ModeBlacklistItem.Content = state.S("blacklist_label", "Blacklist");
+            state.SetText(
+                (PageTitle, "nav_media", "Media Sources"),
+                (EnableFilterTitle, "enable_filtering", "Enable app filtering"),
+                (EnableFilterDesc, "enable_filtering_desc", "Control which media apps Nuggetly tracks."),
+                (FilterModeTitle, "filter_mode", "Filter mode"),
+                (FilterModeDesc, "filter_mode_desc", "Allow only selected apps or block selected apps."));
+            state.SetContent(
+                (ModeWhitelistItem, "whitelist_label", "Whitelist"),
+                (ModeBlacklistItem, "blacklist_label", "Blacklist"));
 
             FilterToggle.IsChecked = state.FilterEnabled;
             ModeCombo.SelectedIndex = state.FilterMode == "blacklist" ? 1 : 0;

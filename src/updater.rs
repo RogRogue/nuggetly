@@ -28,6 +28,71 @@ const MIN_BINARY_SIZE: u64 = 100_000;
 const MAX_BINARY_SIZE: u64 = 100 * 1024 * 1024;
 const MAX_JSON_SIZE: usize = 2 * 1024 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const DETACHED_PROCESS: u32 = 0x0000_0008;
+
+/// Returns true when the pending restart executable is a Velopack Setup installer
+/// rather than the updated `nuggetly.exe` itself.
+pub fn is_setup_installer(exe_path: &Path) -> bool {
+    exe_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|name| {
+            let lower = name.to_ascii_lowercase();
+            lower.ends_with("-setup.exe") || lower.ends_with("-update.exe")
+        })
+        .unwrap_or(false)
+}
+
+/// Resolves the installed `nuggetly.exe` path to relaunch after Setup completes.
+pub fn resolve_relaunch_exe() -> Option<PathBuf> {
+    if let Ok(curr) = std::env::current_exe() {
+        return Some(curr);
+    }
+    std::env::var_os("LOCALAPPDATA").map(|la| {
+        PathBuf::from(la)
+            .join("Nuggetly")
+            .join("current")
+            .join("nuggetly.exe")
+    })
+}
+
+/// Builds the raw `cmd.exe` argument string that waits briefly for the old process to exit,
+/// runs Setup silently to completion, cleans up the temp installer, and relaunches Nuggetly.
+pub fn build_setup_relaunch_raw_arg(
+    setup_exe: &Path,
+    args: &[String],
+    relaunch_exe: &Path,
+) -> String {
+    let args_str = args.join(" ");
+    let setup = setup_exe.display();
+    let relaunch = relaunch_exe.display();
+    if args_str.is_empty() {
+        format!(
+            "/C \"ping -n 2 127.0.0.1 >nul & \"{setup}\" & del /f /q \"{setup}\" >nul 2>&1 & start \"\" \"{relaunch}\" --after-update\""
+        )
+    } else {
+        format!(
+            "/C \"ping -n 2 127.0.0.1 >nul & \"{setup}\" {args_str} & del /f /q \"{setup}\" >nul 2>&1 & start \"\" \"{relaunch}\" --after-update\""
+        )
+    }
+}
+
+/// Executes the post-update restart after the UI thread has dropped the tray icon,
+/// settings window, and single-instance mutex.
+pub fn launch_restart_command(exe_path: &Path, args: &[String]) {
+    if is_setup_installer(exe_path) {
+        if let Some(relaunch_exe) = resolve_relaunch_exe() {
+            let raw = build_setup_relaunch_raw_arg(exe_path, args, &relaunch_exe);
+            let mut cmd = std::process::Command::new("cmd.exe");
+            cmd.raw_arg(raw)
+                .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+            if cmd.spawn().is_ok() {
+                return;
+            }
+        }
+    }
+    let _ = std::process::Command::new(exe_path).args(args).spawn();
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdateInfo {
@@ -91,7 +156,9 @@ pub fn now_unix_secs() -> u64 {
 pub fn should_auto_check(last_check_unix: Option<u64>, now_unix: u64) -> bool {
     match last_check_unix {
         None => true,
-        Some(last) => now_unix >= last && now_unix.saturating_sub(last) >= UPDATE_CHECK_INTERVAL_SECS,
+        Some(last) => {
+            now_unix >= last && now_unix.saturating_sub(last) >= UPDATE_CHECK_INTERVAL_SECS
+        }
     }
 }
 
@@ -447,14 +514,23 @@ fn fetch_latest_release() -> (UpdateStatus, Option<u64>) {
     };
 
     let Some(asset) = asset else {
-        return (UpdateStatus::Error(UpdateErrorKind::AssetNotFound), Some(checked_at));
+        return (
+            UpdateStatus::Error(UpdateErrorKind::AssetNotFound),
+            Some(checked_at),
+        );
     };
 
     let Some((host, _, _)) = split_https_url(&asset.browser_download_url) else {
-        return (UpdateStatus::Error(UpdateErrorKind::UntrustedUrl), Some(checked_at));
+        return (
+            UpdateStatus::Error(UpdateErrorKind::UntrustedUrl),
+            Some(checked_at),
+        );
     };
     if !is_trusted_download_host(&host) {
-        return (UpdateStatus::Error(UpdateErrorKind::UntrustedUrl), Some(checked_at));
+        return (
+            UpdateStatus::Error(UpdateErrorKind::UntrustedUrl),
+            Some(checked_at),
+        );
     }
 
     let clean_ver = release
@@ -613,7 +689,8 @@ where
                 if total_written > MAX_BINARY_SIZE {
                     return Err(UpdateErrorKind::InvalidBinary);
                 }
-                file.write_all(chunk).map_err(|_| UpdateErrorKind::IoFailed)?;
+                file.write_all(chunk)
+                    .map_err(|_| UpdateErrorKind::IoFailed)?;
 
                 if total_expected > 0 {
                     let pct = ((total_written.saturating_mul(100)) / total_expected).min(100) as u8;
@@ -630,7 +707,12 @@ where
             file.flush().map_err(|_| UpdateErrorKind::IoFailed)?;
             drop(file);
 
-            validate_downloaded_artifact(&header[..header_len], total_written, expected_size, is_zip)?;
+            validate_downloaded_artifact(
+                &header[..header_len],
+                total_written,
+                expected_size,
+                is_zip,
+            )?;
             on_progress(100);
             Ok(())
         })();
@@ -677,10 +759,8 @@ fn install_portable_zip(zip_path: &Path) -> Result<PathBuf, UpdateErrorKind> {
     let exe_path = std::env::current_exe().map_err(|_| UpdateErrorKind::IoFailed)?;
     let exe_dir = exe_path.parent().ok_or(UpdateErrorKind::IoFailed)?;
 
-    let extract_dir = std::env::temp_dir().join(format!(
-        "nuggetly-portable-update-{}",
-        std::process::id()
-    ));
+    let extract_dir =
+        std::env::temp_dir().join(format!("nuggetly-portable-update-{}", std::process::id()));
     let _ = fs::remove_dir_all(&extract_dir);
     fs::create_dir_all(&extract_dir).map_err(|_| UpdateErrorKind::IoFailed)?;
 
@@ -942,8 +1022,11 @@ impl UpdaterHandle {
             let is_zip = lower_url.ends_with(".zip");
             if is_setup {
                 let tmp_path = std::env::temp_dir().join("Nuggetly-Setup-update.exe");
-                let dl_res =
-                    winhttp_download_to_file(&info.download_url, &tmp_path, info.asset_size, |pct| {
+                let dl_res = winhttp_download_to_file(
+                    &info.download_url,
+                    &tmp_path,
+                    info.asset_size,
+                    |pct| {
                         handle.emit(AppEvent::UpdateStatusChanged {
                             status: UpdateStatus::Downloading {
                                 version: ver.clone(),
@@ -952,7 +1035,8 @@ impl UpdaterHandle {
                             last_check_unix: None,
                             manual: true,
                         });
-                    });
+                    },
+                );
 
                 if let Err(err) = dl_res {
                     handle.busy.store(false, Ordering::SeqCst);
@@ -984,8 +1068,11 @@ impl UpdaterHandle {
 
             if is_zip {
                 let tmp_zip = std::env::temp_dir().join("Nuggetly-Portable-update.zip");
-                let dl_res =
-                    winhttp_download_to_file(&info.download_url, &tmp_zip, info.asset_size, |pct| {
+                let dl_res = winhttp_download_to_file(
+                    &info.download_url,
+                    &tmp_zip,
+                    info.asset_size,
+                    |pct| {
                         handle.emit(AppEvent::UpdateStatusChanged {
                             status: UpdateStatus::Downloading {
                                 version: ver.clone(),
@@ -994,7 +1081,8 @@ impl UpdaterHandle {
                             last_check_unix: None,
                             manual: true,
                         });
-                    });
+                    },
+                );
 
                 if let Err(err) = dl_res {
                     handle.busy.store(false, Ordering::SeqCst);
@@ -1126,17 +1214,25 @@ mod tests {
     #[test]
     fn url_splitting_and_trust() {
         assert!(split_https_url("http://github.com/a/b").is_none());
-        let (h, p, path) =
-            split_https_url("https://github.com/RogRogue/nuggetly/releases/download/v1.1.0/nuggetly.exe")
-                .unwrap();
+        let (h, p, path) = split_https_url(
+            "https://github.com/RogRogue/nuggetly/releases/download/v1.1.0/nuggetly.exe",
+        )
+        .unwrap();
         assert_eq!(h, "github.com");
         assert_eq!(p, 443);
-        assert_eq!(path, "/RogRogue/nuggetly/releases/download/v1.1.0/nuggetly.exe");
+        assert_eq!(
+            path,
+            "/RogRogue/nuggetly/releases/download/v1.1.0/nuggetly.exe"
+        );
 
         assert!(is_trusted_download_host("github.com"));
         assert!(is_trusted_download_host("OBJECTS.GITHUBUSERCONTENT.COM"));
-        assert!(is_trusted_download_host("release-assets.githubusercontent.com"));
-        assert!(is_trusted_download_host("github-releases.githubusercontent.com"));
+        assert!(is_trusted_download_host(
+            "release-assets.githubusercontent.com"
+        ));
+        assert!(is_trusted_download_host(
+            "github-releases.githubusercontent.com"
+        ));
         assert!(!is_trusted_download_host("evil.example.com"));
         assert!(!is_trusted_download_host("github.com.evil.com"));
     }
@@ -1181,7 +1277,32 @@ mod tests {
         assert_eq!(format_last_checked(1000, 1300, false), "5m ago");
         assert_eq!(format_last_checked(1000, 8200, true), "2 sa önce");
         assert_eq!(format_last_checked(1000, 8200, false), "2h ago");
-        assert_eq!(format_last_checked(1000, 1000 + 3 * 86_400, true), "3 gün önce");
-        assert_eq!(format_last_checked(1000, 1000 + 3 * 86_400, false), "3d ago");
+        assert_eq!(
+            format_last_checked(1000, 1000 + 3 * 86_400, true),
+            "3 gün önce"
+        );
+        assert_eq!(
+            format_last_checked(1000, 1000 + 3 * 86_400, false),
+            "3d ago"
+        );
+    }
+
+    #[test]
+    fn setup_relaunch_command_detection_and_format() {
+        let setup = Path::new(r"C:\Temp\Nuggetly-Setup-update.exe");
+        let app = Path::new(r"C:\Users\Demo\AppData\Local\Nuggetly\current\nuggetly.exe");
+        assert!(is_setup_installer(setup));
+        assert!(is_setup_installer(Path::new(
+            r"C:\Temp\Nuggetly-win-Setup.exe"
+        )));
+        assert!(!is_setup_installer(app));
+
+        let raw = build_setup_relaunch_raw_arg(setup, &["--silent".into()], app);
+        assert!(raw.starts_with("/C \""));
+        assert!(raw.contains(r#""C:\Temp\Nuggetly-Setup-update.exe" --silent"#));
+        assert!(raw.contains(r#"del /f /q "C:\Temp\Nuggetly-Setup-update.exe""#));
+        assert!(raw.contains(
+            r#"start "" "C:\Users\Demo\AppData\Local\Nuggetly\current\nuggetly.exe" --after-update"#
+        ));
     }
 }

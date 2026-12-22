@@ -35,7 +35,14 @@ pub struct TrayIcon {
 }
 
 impl TrayIcon {
-    pub fn new(wndproc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> windows::Win32::Foundation::LRESULT) -> windows::core::Result<Self> {
+    pub fn new(
+        wndproc: unsafe extern "system" fn(
+            HWND,
+            u32,
+            WPARAM,
+            LPARAM,
+        ) -> windows::Win32::Foundation::LRESULT,
+    ) -> windows::core::Result<Self> {
         unsafe {
             let hinst = windows::Win32::System::LibraryLoader::GetModuleHandleW(None)?;
             let class_name = to_wide_null("NuggetlyTray");
@@ -252,10 +259,9 @@ pub fn show_context_menu(owner_hwnd: HWND, update_status: &UpdateStatus) -> u32 
                 format!("{} ({percent}%)", s.update_title_downloading),
                 MF_STRING | MF_GRAYED,
             ),
-            UpdateStatus::Installing { .. } => (
-                s.update_title_installing.to_string(),
-                MF_STRING | MF_GRAYED,
-            ),
+            UpdateStatus::Installing { .. } => {
+                (s.update_title_installing.to_string(), MF_STRING | MF_GRAYED)
+            }
             UpdateStatus::Idle | UpdateStatus::UpToDate | UpdateStatus::Error(_) => {
                 (s.update_btn_check.to_string(), MF_STRING)
             }
@@ -294,6 +300,11 @@ pub fn show_context_menu(owner_hwnd: HWND, update_status: &UpdateStatus) -> u32 
     }
 }
 
-pub unsafe fn default_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> windows::Win32::Foundation::LRESULT {
+pub unsafe fn default_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }

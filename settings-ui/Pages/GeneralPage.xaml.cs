@@ -24,37 +24,37 @@ public partial class GeneralPage : Page
         _localGuard = true;
         try
         {
-            PageTitle.Text = state.S("nav_general", "General");
-            TaskbarHeader.Text = state.S("section_taskbar", "Taskbar");
-            BehaviorHeader.Text = state.S("section_behavior", "System");
+            state.SetText(
+                (PageTitle, "nav_general", "General"),
+                (TaskbarHeader, "section_taskbar", "Taskbar"),
+                (BehaviorHeader, "section_behavior", "System"),
+                (PositionTitle, "position", "Taskbar position"),
+                (PositionDesc, "position_desc", "Choose which side of the taskbar hosts Nuggetly."),
+                (TaskbarTargetTitle, "taskbar_target", "Taskbar target"),
+                (TaskbarTargetDesc, "taskbar_target_desc", "Choose which monitors' taskbars host the widget."),
+                (CompactTaskbarTitle, "compact_taskbar", "Small taskbar mode"),
+                (CompactTaskbarDesc, "compact_taskbar_desc", "Automatically use a compact layout when the taskbar is in small mode."),
+                (LanguageTitle, "language", "Language"),
+                (LanguageDesc, "language_desc", "Select display language for Nuggetly."),
+                (StartupTitle, "start_with_windows", "Start with Windows"),
+                (StartupDesc, "startup_desc", "Launch Nuggetly in the background when you sign in."),
+                (HideFullscreenTitle, "hide_fullscreen", "Hide in fullscreen"),
+                (HideFullscreenDesc, "hide_fullscreen_desc", "Automatically hide the widget while a game or video is fullscreen."),
+                (ResetTitle, "reset_settings", "Reset to defaults"),
+                (ResetDesc, "reset_settings_desc", "Restores Nuggetly settings to factory defaults. The Start with Windows setting is not changed."));
+            state.SetContent(
+                (PosLeftItem, "pos_left", "Left"),
+                (PosRightItem, "pos_right", "Right"),
+                (TargetPrimaryItem, "target_primary", "Primary"),
+                (TargetSecondaryItem, "target_secondary", "Secondary"),
+                (TargetAllItem, "target_all", "All"),
+                (CompactAutoItem, "compact_auto", "Automatic"),
+                (CompactAlwaysItem, "compact_always", "Always"),
+                (CompactNeverItem, "compact_never", "Off"),
+                (LangAutoItem, "lang_auto", "Automatic"),
+                (ResetBtn, "reset_btn", "Reset"));
 
-            PositionTitle.Text = state.S("position", "Taskbar position");
-            PositionDesc.Text = state.S("position_desc", "Choose which side of the taskbar hosts Nuggetly.");
-            PosLeftItem.Content = state.S("pos_left", "Left");
-            PosRightItem.Content = state.S("pos_right", "Right");
-            TaskbarTargetTitle.Text = state.S("taskbar_target", "Taskbar target");
-            TaskbarTargetDesc.Text = state.S("taskbar_target_desc", "Choose which monitors' taskbars host the widget.");
-            TargetPrimaryItem.Content = state.S("target_primary", "Primary");
-            TargetSecondaryItem.Content = state.S("target_secondary", "Secondary");
-            TargetAllItem.Content = state.S("target_all", "All");
-            CompactTaskbarTitle.Text = state.S("compact_taskbar", "Small taskbar mode");
-            CompactTaskbarDesc.Text = state.S("compact_taskbar_desc", "Automatically use a compact layout when the taskbar is in small mode.");
-            CompactAutoItem.Content = state.S("compact_auto", "Automatic");
-            CompactAlwaysItem.Content = state.S("compact_always", "Always");
-            CompactNeverItem.Content = state.S("compact_never", "Off");
             TaskbarStatusText.Text = state.TaskbarStatusText;
-
-            LanguageTitle.Text = state.S("language", "Language");
-            LanguageDesc.Text = state.S("language_desc", "Select display language for Nuggetly.");
-            LangAutoItem.Content = state.S("lang_auto", "Automatic");
-            StartupTitle.Text = state.S("start_with_windows", "Start with Windows");
-            StartupDesc.Text = state.S("startup_desc", "Launch Nuggetly in the background when you sign in.");
-            HideFullscreenTitle.Text = state.S("hide_fullscreen", "Hide in fullscreen");
-            HideFullscreenDesc.Text = state.S("hide_fullscreen_desc", "Automatically hide the widget while a game or video is fullscreen.");
-
-            ResetTitle.Text = state.S("reset_settings", "Reset to defaults");
-            ResetDesc.Text = state.S("reset_settings_desc", "Restores Nuggetly settings to factory defaults. The Start with Windows setting is not changed.");
-            ResetBtn.Content = state.S("reset_btn", "Reset");
 
             StartupToggle.IsChecked = state.Startup;
             HideFullscreenToggle.IsChecked = state.HideFullscreen;

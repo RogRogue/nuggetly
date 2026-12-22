@@ -125,7 +125,12 @@ impl SessionTracker {
     fn notify_ui(&self, msg: u32) {
         if self.notify_hwnd_bits != 0 {
             unsafe {
-                let _ = PostMessageW(HWND(self.notify_hwnd_bits as *mut _), msg, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(
+                    HWND(self.notify_hwnd_bits as *mut _),
+                    msg,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
             }
         }
     }
@@ -156,7 +161,11 @@ impl SessionTracker {
     }
 
     fn is_spotify_ghost_session(&self, raw_aumid: &str, snap: ProcessSnapshot) -> bool {
-        is_spotify_ghost(raw_aumid, self.attached_as_spotify_cef, snap.spotify_running)
+        is_spotify_ghost(
+            raw_aumid,
+            self.attached_as_spotify_cef,
+            snap.spotify_running,
+        )
     }
 
     fn discover_sessions(&mut self, snap: ProcessSnapshot) {
@@ -167,7 +176,8 @@ impl SessionTracker {
                     if let Ok(s) = sessions.GetAt(i) {
                         if let Ok(aumid) = s.SourceAppUserModelId() {
                             let raw = aumid.to_string_lossy();
-                            let eff = resolve_aumid(&raw, snap.spotify_running, snap.chromium_running);
+                            let eff =
+                                resolve_aumid(&raw, snap.spotify_running, snap.chromium_running);
                             let tok = settings::aumid_to_token(eff);
                             if !tok.is_empty() && !tokens.contains(&tok) {
                                 tokens.push(tok);
@@ -185,7 +195,10 @@ impl SessionTracker {
         }
     }
 
-    fn find_best_session(&self, snap: ProcessSnapshot) -> Option<GlobalSystemMediaTransportControlsSession> {
+    fn find_best_session(
+        &self,
+        snap: ProcessSnapshot,
+    ) -> Option<GlobalSystemMediaTransportControlsSession> {
         let sessions = self.manager.GetSessions().ok()?;
         let count = sessions.Size().ok()?;
         let mut allowed: Vec<(String, GlobalSystemMediaTransportControlsSession)> = Vec::new();
@@ -217,7 +230,10 @@ impl SessionTracker {
             .map(|s| s.to_string_lossy());
 
         if let Some(ref cur_id) = current_aumid {
-            if let Some((_, s)) = allowed.iter().find(|(id, s)| id == cur_id && Self::session_is_playing(s)) {
+            if let Some((_, s)) = allowed
+                .iter()
+                .find(|(id, s)| id == cur_id && Self::session_is_playing(s))
+            {
                 return Some(s.clone());
             }
         }
@@ -236,8 +252,14 @@ impl SessionTracker {
         let candidate = self.find_best_session(snap);
         let same = match (&self.session, &candidate) {
             (Some(a), Some(b)) => {
-                let id_a = a.SourceAppUserModelId().map(|s| s.to_string_lossy()).unwrap_or_default();
-                let id_b = b.SourceAppUserModelId().map(|s| s.to_string_lossy()).unwrap_or_default();
+                let id_a = a
+                    .SourceAppUserModelId()
+                    .map(|s| s.to_string_lossy())
+                    .unwrap_or_default();
+                let id_b = b
+                    .SourceAppUserModelId()
+                    .map(|s| s.to_string_lossy())
+                    .unwrap_or_default();
                 id_a == id_b
             }
             (None, None) => true,
@@ -255,9 +277,10 @@ impl SessionTracker {
                 .SourceAppUserModelId()
                 .map(|id| id.to_string_lossy())
                 .unwrap_or_default();
-            self.attached_as_spotify_cef = raw_id.trim().to_ascii_lowercase().starts_with("chromium.")
-                && snap.spotify_running
-                && !snap.chromium_running;
+            self.attached_as_spotify_cef =
+                raw_id.trim().to_ascii_lowercase().starts_with("chromium.")
+                    && snap.spotify_running
+                    && !snap.chromium_running;
             let eff = resolve_aumid(&raw_id, snap.spotify_running, snap.chromium_running);
             self.last_source_token = settings::aumid_to_token(eff);
 
@@ -297,7 +320,9 @@ impl SessionTracker {
             self.last_is_playing = false;
             self.last_pos_ms = 0;
             self.last_dur_ms = 0;
-            let _ = self.event_tx.send(AppEvent::TrackChanged(TrackInfo::inactive()));
+            let _ = self
+                .event_tx
+                .send(AppEvent::TrackChanged(TrackInfo::inactive()));
             self.notify_ui(crate::state::WM_APP_TRACK_UPDATED);
         }
     }
@@ -351,13 +376,22 @@ impl SessionTracker {
             Err(_) => return,
         };
 
-        let title = props.Title().map(|s| s.to_string_lossy().trim().to_string()).unwrap_or_default();
+        let title = props
+            .Title()
+            .map(|s| s.to_string_lossy().trim().to_string())
+            .unwrap_or_default();
         if title.is_empty() {
             self.emit_inactive();
             return;
         }
-        let artist = props.Artist().map(|s| s.to_string_lossy().trim().to_string()).unwrap_or_default();
-        let album = props.AlbumTitle().map(|s| s.to_string_lossy().trim().to_string()).unwrap_or_default();
+        let artist = props
+            .Artist()
+            .map(|s| s.to_string_lossy().trim().to_string())
+            .unwrap_or_default();
+        let album = props
+            .AlbumTitle()
+            .map(|s| s.to_string_lossy().trim().to_string())
+            .unwrap_or_default();
         let is_playing = status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
 
         let sig = format!("{title}\n{artist}");
@@ -387,14 +421,21 @@ impl SessionTracker {
             ) {
                 let d_ticks = end.Duration - start.Duration;
                 dur_ms = if d_ticks > 0 { d_ticks / 10_000 } else { 0 };
-                let p_ms = if pos.Duration > 0 { pos.Duration / 10_000 } else { 0 };
+                let p_ms = if pos.Duration > 0 {
+                    pos.Duration / 10_000
+                } else {
+                    0
+                };
                 raw_tl_ticks = updated.UniversalTime;
 
                 if track_changed && raw_tl_ticks <= self.last_raw_tl_ticks {
                     // Stale timeline from previous track
                     pos_ms = 0;
                     anchor_instant = Instant::now();
-                } else if was_playing == Some(false) && is_playing && raw_tl_ticks == self.last_raw_tl_ticks {
+                } else if was_playing == Some(false)
+                    && is_playing
+                    && raw_tl_ticks == self.last_raw_tl_ticks
+                {
                     // Resumed from pause with unchanged timestamp: keep paused pos anchored at now
                     pos_ms = self.last_pos_ms;
                     anchor_instant = Instant::now();
@@ -472,10 +513,11 @@ pub fn start_smtc_service(
             }));
 
             let tx_current = tx_for_callbacks.clone();
-            let _current_tok = manager.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
-                let _ = tx_current.send(SmtcCommand::Refresh);
-                Ok(())
-            }));
+            let _current_tok =
+                manager.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
+                    let _ = tx_current.send(SmtcCommand::Refresh);
+                    Ok(())
+                }));
 
             let mut tracker = SessionTracker {
                 manager,
@@ -545,7 +587,11 @@ pub fn start_smtc_service(
                     Ok(SmtcCommand::FocusActiveApp) => {
                         focus_app_window(&tracker.last_source_token);
                     }
-                    Ok(SmtcCommand::UpdateFilter { enabled, mode, apps }) => {
+                    Ok(SmtcCommand::UpdateFilter {
+                        enabled,
+                        mode,
+                        apps,
+                    }) => {
                         tracker.filter_enabled = enabled;
                         tracker.filter_mode = mode;
                         tracker.filter_apps = apps;
@@ -729,10 +775,7 @@ unsafe extern "system" fn enum_app_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
     GetWindowThreadProcessId(hwnd, Some(&mut pid));
     if data.0.contains(&pid) {
         let mut title_buf = [0u16; 128];
-        let len = windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(
-            hwnd,
-            &mut title_buf,
-        );
+        let len = windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(hwnd, &mut title_buf);
         if len > 0 {
             let _ = PWSTR(title_buf.as_mut_ptr());
             if let Ok(mut guard) = data.1.lock() {

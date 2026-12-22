@@ -13,6 +13,7 @@ mod state;
 mod taskbar_widget;
 mod tray;
 mod updater;
+mod wndprocs;
 
 use flyout::{FlyoutDrag, FlyoutWindow, FLYOUT_WIDTH_DIP};
 use lyrics::{start_lyrics_service, LyricsHandle};
@@ -22,16 +23,15 @@ use settings::{
     WidgetPosition,
 };
 use settings_window::{
-    parse_js_action, SettingsAction, SettingsDrawParams, SettingsProcessEvent, SettingsTab,
+    parse_settings_action, SettingsAction, SettingsDrawParams, SettingsProcessEvent, SettingsTab,
     SettingsWindow, TaskbarStatusSnapshot,
 };
 use smtc::{start_smtc_service, SmtcCommand, SmtcHandle};
 use state::{
     create_preview_album_art, to_wide_null, AppEvent, LyricLine, SyncedLyrics, TrackInfo,
-    WM_APP_LYRICS_UPDATED, WM_APP_SHOW_SETTINGS, WM_APP_TIMELINE_UPDATED, WM_APP_TRACK_UPDATED,
-    WM_APP_UPDATE_CHANGED, WM_APP_WEBVIEW_MSG, WM_TRAY_ICON,
+    WM_APP_LYRICS_UPDATED, WM_APP_SETTINGS_IPC, WM_APP_SHOW_SETTINGS, WM_APP_TIMELINE_UPDATED,
+    WM_APP_TRACK_UPDATED, WM_APP_UPDATE_CHANGED, WM_TRAY_ICON,
 };
-use updater::{start_updater_service, UpdateInfo, UpdateStatus, UpdaterHandle};
 use std::cell::RefCell;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
@@ -44,12 +44,13 @@ use taskbar_widget::{
     SMALL_TASKBAR_THRESHOLD_DIP,
 };
 use tray::{
-    default_wndproc, show_context_menu, TrayIcon, CMD_CONTROLS, CMD_EXIT, CMD_LYRICS,
-    CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REFRESH, CMD_SETTINGS, CMD_STARTUP, CMD_UPDATE,
+    default_wndproc, show_context_menu, TrayIcon, CMD_CONTROLS, CMD_EXIT, CMD_LYRICS, CMD_POS_LEFT,
+    CMD_POS_RIGHT, CMD_REFRESH, CMD_SETTINGS, CMD_STARTUP, CMD_UPDATE,
 };
+use updater::{start_updater_service, UpdateInfo, UpdateStatus, UpdaterHandle};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
-    BOOL, CloseHandle, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+    CloseHandle, BOOL, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
@@ -59,7 +60,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId};
-use windows::Win32::UI::Accessibility::{HIGHCONTRASTW, HCF_HIGHCONTRASTON};
+use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -77,6 +78,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_RBUTTONUP, WM_SETCURSOR,
     WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_TIMER, WM_WINDOWPOSCHANGING,
 };
+use wndprocs::{flyout_wndproc, host_wndproc, settings_wndproc, tray_wndproc, widget_wndproc};
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -576,7 +578,11 @@ impl AppState {
             }
             let pos = self.current_position_ms();
             let targets = self.current_flyout_lyric_targets();
-            if self.flyout.hover_lyric.is_some_and(|s| targets[s].is_none()) {
+            if self
+                .flyout
+                .hover_lyric
+                .is_some_and(|s| targets[s].is_none())
+            {
                 self.flyout.hover_lyric = None;
             }
             let triplet = flyout_lyric_lines(
@@ -825,7 +831,8 @@ impl AppState {
             SettingsAction::AddActiveApp(tok) => {
                 if self.add_filter_app(tok) {
                     self.push_filter_to_smtc();
-                    self.settings_win.show_toast(i18n::strings().toast_app_added);
+                    self.settings_win
+                        .show_toast(i18n::strings().toast_app_added);
                 }
                 self.push_settings_state();
             }
@@ -833,7 +840,8 @@ impl AppState {
                 let tok = settings::normalize_manual_app(&raw, &self.discovered_apps);
                 if !tok.is_empty() && self.add_filter_app(tok) {
                     self.push_filter_to_smtc();
-                    self.settings_win.show_toast(i18n::strings().toast_app_added);
+                    self.settings_win
+                        .show_toast(i18n::strings().toast_app_added);
                 }
                 self.push_settings_state();
             }
@@ -860,13 +868,15 @@ impl AppState {
                 };
                 if removed {
                     self.push_filter_to_smtc();
-                    self.settings_win.show_toast(i18n::strings().toast_app_removed);
+                    self.settings_win
+                        .show_toast(i18n::strings().toast_app_removed);
                 }
                 self.push_settings_state();
             }
             SettingsAction::CheckForUpdates => {
                 if self.preview_mode {
-                    self.settings_win.show_toast(i18n::strings().toast_update_uptodate);
+                    self.settings_win
+                        .show_toast(i18n::strings().toast_update_uptodate);
                 } else if let Some(ref u) = self.updater {
                     u.check(true);
                 }
@@ -884,7 +894,8 @@ impl AppState {
             }
             SettingsAction::Refresh => {
                 self.handle_menu_cmd(CMD_REFRESH);
-                self.settings_win.show_toast(i18n::strings().toast_refreshed);
+                self.settings_win
+                    .show_toast(i18n::strings().toast_refreshed);
                 self.push_settings_state();
             }
             SettingsAction::Exit => {
@@ -1008,11 +1019,15 @@ impl AppState {
                     if manual {
                         let s = i18n::strings();
                         match &status {
-                            UpdateStatus::UpToDate => self.settings_win.show_toast(s.toast_update_uptodate),
+                            UpdateStatus::UpToDate => {
+                                self.settings_win.show_toast(s.toast_update_uptodate)
+                            }
                             UpdateStatus::Available(_) => {
                                 self.settings_win.show_toast(s.toast_update_available);
                             }
-                            UpdateStatus::Error(_) => self.settings_win.show_toast(s.toast_update_error),
+                            UpdateStatus::Error(_) => {
+                                self.settings_win.show_toast(s.toast_update_error)
+                            }
                             _ => {}
                         }
                     }
@@ -1138,10 +1153,7 @@ impl AppState {
     fn toggle_flyout_mute(&mut self) {
         self.flyout.volume_muted = !self.flyout.volume_muted;
         if !self.preview_mode {
-            let _ = audio::set_app_muted(
-                &self.track.source_app_token,
-                self.flyout.volume_muted,
-            );
+            let _ = audio::set_app_muted(&self.track.source_app_token, self.flyout.volume_muted);
         }
     }
 
@@ -1442,7 +1454,9 @@ fn main() {
             return;
         }
     }
-    let preview_flyout = args.iter().any(|a| a.eq_ignore_ascii_case("--preview-flyout"));
+    let preview_flyout = args
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case("--preview-flyout"));
     let preview_settings_media = args
         .iter()
         .any(|a| a.eq_ignore_ascii_case("--preview-settings-media"));
@@ -1482,12 +1496,12 @@ fn main() {
     let after_update = args
         .iter()
         .any(|a| a.eq_ignore_ascii_case("--after-update"));
-    let start_background = args
-        .iter()
-        .any(|a| a.eq_ignore_ascii_case("--background"));
+    let start_background = args.iter().any(|a| a.eq_ignore_ascii_case("--background"));
     let preview_settings = preview_settings_media
         || preview_settings_about
-        || args.iter().any(|a| a.eq_ignore_ascii_case("--preview-settings"));
+        || args
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case("--preview-settings"));
     let preview_mode = preview_flyout
         || preview_settings
         || args.iter().any(|a| a.eq_ignore_ascii_case("--preview"));
@@ -1619,7 +1633,9 @@ fn main() {
             UpdateStatus::Available(UpdateInfo {
                 version: "1.1.0".into(),
                 tag_name: "v1.1.0".into(),
-                download_url: "https://github.com/RogRogue/nuggetly/releases/download/v1.1.0/nuggetly.exe".into(),
+                download_url:
+                    "https://github.com/RogRogue/nuggetly/releases/download/v1.1.0/nuggetly.exe"
+                        .into(),
                 asset_size: 925_000,
                 html_url: "https://github.com/RogRogue/nuggetly/releases/tag/v1.1.0".into(),
             })
@@ -1750,8 +1766,10 @@ fn main() {
             state.apply_layout_mode(false);
             state.sync_widget_layout();
             if preview_flyout {
-                if let Some((tray, anchor_x)) =
-                    state.widgets.first().map(|w| (w.tray_hwnd, w.visible_client_x()))
+                if let Some((tray, anchor_x)) = state
+                    .widgets
+                    .first()
+                    .map(|w| (w.tray_hwnd, w.visible_client_x()))
                 {
                     state.flyout_tray = tray;
                     let cover = state.track.thumbnail_bytes.clone();
@@ -1772,7 +1790,8 @@ fn main() {
                 };
                 if preview_settings_media {
                     state.filter_enabled = true;
-                    state.discovered_apps = vec!["chrome".into(), "msedge".into(), "spotify".into()];
+                    state.discovered_apps =
+                        vec!["chrome".into(), "msedge".into(), "spotify".into()];
                     state.allowed_apps = vec!["spotify".into(), "applemusic".into()];
                     state.blocked_apps = vec!["chrome".into(), "msedge".into()];
                     state.filter_mode = if preview_settings_blacklist {
@@ -1798,7 +1817,12 @@ fn main() {
 
         let _ = SetTimer(state.host.hwnd, TIMER_ANCHOR, 500, None);
         if !preview_mode {
-            let _ = SetTimer(state.host.hwnd, TIMER_UPDATE_CHECK, UPDATE_POLL_INTERVAL_MS, None);
+            let _ = SetTimer(
+                state.host.hwnd,
+                TIMER_UPDATE_CHECK,
+                UPDATE_POLL_INTERVAL_MS,
+                None,
+            );
             if updater::should_auto_check(state.last_update_check, updater::now_unix_secs()) {
                 if let Some(ref u) = state.updater {
                     u.check(false);
@@ -1810,7 +1834,10 @@ fn main() {
             *cell.borrow_mut() = Some(state);
         });
 
-        if !preview_mode && !start_background && !after_update {
+        if !preview_mode {
+            settings::ensure_startup_has_background_flag();
+        }
+        if !preview_mode && !start_background && !after_update && !settings::is_startup_enabled() {
             APP.with(|cell| {
                 if let Ok(mut b) = cell.try_borrow_mut() {
                     if let Some(s) = b.as_mut() {
@@ -1839,646 +1866,9 @@ fn main() {
         CoUninitialize();
 
         if let Some((exe, args)) = restart_cmd {
-            let _ = std::process::Command::new(exe).args(args).spawn();
+            updater::launch_restart_command(&exe, &args);
         }
     }
-}
-
-fn mouse_xy_dip(lparam: LPARAM, scale: f32) -> (f32, f32) {
-    let x = (lparam.0 & 0xFFFF) as i16 as f32;
-    let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
-    (x / scale, y / scale)
-}
-
-unsafe fn cursor_inside_hwnd(hwnd: HWND) -> bool {
-    let mut pt = POINT::default();
-    let mut rc = RECT::default();
-    if GetCursorPos(&mut pt).is_ok() && GetWindowRect(hwnd, &mut rc).is_ok() {
-        pt.x >= rc.left && pt.x < rc.right && pt.y >= rc.top && pt.y < rc.bottom
-    } else {
-        false
-    }
-}
-
-unsafe extern "system" fn widget_wndproc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    // FluentFlyout Explorer freeze protection messages
-    match msg {
-        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
-        WM_GETOBJECT | WM_SHOWWINDOW | WM_WINDOWPOSCHANGING | WM_NCCALCSIZE | WM_IME_SETCONTEXT
-        | WM_IME_NOTIFY => return LRESULT(0),
-        _ => {}
-    }
-
-    // Open the modal context menu outside APP's RefCell borrow so re-entrant
-    // WM_MOUSELEAVE and timer messages are processed instead of dropped.
-    if msg == WM_RBUTTONUP {
-        let status = APP.with(|cell| {
-            cell.try_borrow()
-                .ok()
-                .and_then(|b| b.as_ref().map(|a| a.update_status.clone()))
-                .unwrap_or(UpdateStatus::Idle)
-        });
-        let cmd = show_context_menu(hwnd, &status);
-        APP.with(|cell| {
-            if let Ok(mut borrow) = cell.try_borrow_mut() {
-                if let Some(app) = borrow.as_mut() {
-                    let mut changed = false;
-                    if let Some(idx) = app.widget_index(hwnd) {
-                        app.widgets[idx].tracking_mouse = false;
-                        if !cursor_inside_hwnd(hwnd) {
-                            changed = app.widgets[idx].set_hovered(false);
-                        }
-                    }
-                    if changed {
-                        app.refresh_widget_widths();
-                        app.render_all();
-                    }
-                    app.handle_context_cmd(cmd);
-                }
-            }
-        });
-        return LRESULT(0);
-    }
-
-    let handled = APP.with(|cell| {
-        let Ok(mut borrow) = cell.try_borrow_mut() else {
-            return None;
-        };
-        let Some(app) = borrow.as_mut() else {
-            return None;
-        };
-        let Some(idx) = app.widget_index(hwnd) else {
-            return None;
-        };
-        if app.widgets[idx].hidden_for_fullscreen {
-            return Some(LRESULT(0));
-        }
-
-        match msg {
-            WM_MBUTTONUP => {
-                if app.preview_mode {
-                    app.track.is_playing = !app.track.is_playing;
-                } else if let Some(ref s) = app.smtc {
-                    s.send(SmtcCommand::TogglePlayPause);
-                }
-                app.render_all();
-                Some(LRESULT(0))
-            }
-            WM_MOUSEWHEEL => {
-                let delta = ((wparam.0 >> 16) as i16) as i32;
-                let step = if delta > 0 { 5 } else { -5 };
-                if let Some(pct) = audio::adjust_app_volume(&app.track.source_app_token, step) {
-                    app.widgets[idx].volume_hud = Some((pct, Instant::now()));
-                    if app.flyout.visible && step > 0 {
-                        app.flyout.volume_muted = false;
-                    }
-                    app.render_all();
-                }
-                Some(LRESULT(0))
-            }
-            WM_DPICHANGED | WM_DPICHANGED_AFTERPARENT => {
-                let cover = app.track.thumbnail_bytes.clone();
-                let cover_bytes = cover.as_ref().map(|a| a.as_slice());
-                app.widgets[idx].force_refresh(&app.ctx, cover_bytes);
-                app.widgets[idx].sync_parent_and_position(
-                    &app.ctx,
-                    app.track.is_active,
-                    cover_bytes,
-                );
-                app.render_all();
-                Some(LRESULT(0))
-            }
-            WM_MOUSEMOVE => {
-                if !app.widgets[idx].tracking_mouse {
-                    let mut tme = TRACKMOUSEEVENT {
-                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE,
-                        hwndTrack: hwnd,
-                        dwHoverTime: 0,
-                    };
-                    let _ = TrackMouseEvent(&mut tme);
-                    app.widgets[idx].tracking_mouse = true;
-                }
-                let (x, y) = mouse_xy_dip(lparam, app.widgets[idx].scale);
-                let c1 = app.widgets[idx].set_hovered(true);
-                if c1 {
-                    app.refresh_widget_widths();
-                }
-                let effective_controls =
-                    app.widgets[idx].effective_show_controls(app.controls_enabled);
-                let c2 = app.widgets[idx].update_button_hover(x, y, effective_controls);
-                if c1 || c2 {
-                    app.render_all();
-                }
-                Some(LRESULT(0))
-            }
-            WM_MOUSELEAVE => {
-                app.widgets[idx].tracking_mouse = false;
-                if app.widgets[idx].set_hovered(false) {
-                    app.refresh_widget_widths();
-                    app.render_all();
-                }
-                Some(LRESULT(0))
-            }
-            WM_LBUTTONDOWN => {
-                let (x, y) = mouse_xy_dip(lparam, app.widgets[idx].scale);
-                let effective_controls =
-                    app.widgets[idx].effective_show_controls(app.controls_enabled);
-                if effective_controls {
-                    let m = app.widgets[idx].metrics();
-                    let prev_r = m.prev_rect();
-                    let play_r = m.play_rect();
-                    let next_r = m.next_rect();
-                    app.widgets[idx].press_prev = point_in_rect(x, y, prev_r);
-                    app.widgets[idx].press_play = point_in_rect(x, y, play_r);
-                    app.widgets[idx].press_next = point_in_rect(x, y, next_r);
-                    app.widgets[idx].press_body = !app.widgets[idx].press_prev
-                        && !app.widgets[idx].press_play
-                        && !app.widgets[idx].press_next;
-                } else {
-                    app.widgets[idx].press_prev = false;
-                    app.widgets[idx].press_play = false;
-                    app.widgets[idx].press_next = false;
-                    app.widgets[idx].press_body = true;
-                }
-                app.render_all();
-                Some(LRESULT(0))
-            }
-            WM_LBUTTONUP => {
-                let (x, y) = mouse_xy_dip(lparam, app.widgets[idx].scale);
-                let m = app.widgets[idx].metrics();
-                let prev_r = m.prev_rect();
-                let play_r = m.play_rect();
-                let next_r = m.next_rect();
-                let effective_controls =
-                    app.widgets[idx].effective_show_controls(app.controls_enabled);
-                let was_prev = app.widgets[idx].press_prev;
-                let was_play = app.widgets[idx].press_play;
-                let was_next = app.widgets[idx].press_next;
-                let was_body = app.widgets[idx].press_body;
-                app.widgets[idx].press_prev = false;
-                app.widgets[idx].press_play = false;
-                app.widgets[idx].press_next = false;
-                app.widgets[idx].press_body = false;
-
-                if was_prev && effective_controls && point_in_rect(x, y, prev_r) {
-                    if let Some(ref s) = app.smtc {
-                        s.send(SmtcCommand::SkipPrevious);
-                    }
-                } else if was_play && effective_controls && point_in_rect(x, y, play_r) {
-                    if app.preview_mode {
-                        app.track.is_playing = !app.track.is_playing;
-                    } else if let Some(ref s) = app.smtc {
-                        s.send(SmtcCommand::TogglePlayPause);
-                    }
-                } else if was_next && effective_controls && point_in_rect(x, y, next_r) {
-                    if let Some(ref s) = app.smtc {
-                        s.send(SmtcCommand::SkipNext);
-                    }
-                } else if was_body
-                    && (!effective_controls
-                        || (!point_in_rect(x, y, prev_r)
-                            && !point_in_rect(x, y, play_r)
-                            && !point_in_rect(x, y, next_r)))
-                {
-                    app.toggle_flyout(idx);
-                }
-                app.render_all();
-                Some(LRESULT(0))
-            }
-            _ => None,
-        }
-    });
-
-    handled.unwrap_or_else(|| default_wndproc(hwnd, msg, wparam, lparam))
-}
-
-unsafe extern "system" fn host_wndproc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    let handled = APP.with(|cell| {
-        let Ok(mut borrow) = cell.try_borrow_mut() else {
-            return None;
-        };
-        let Some(app) = borrow.as_mut() else {
-            return None;
-        };
-
-        if app.host.taskbar_created_msg != 0 && msg == app.host.taskbar_created_msg {
-            let cover = app.track.thumbnail_bytes.clone();
-            let cover_bytes = cover.as_ref().map(|a| a.as_slice());
-            for widget in app.widgets.iter_mut() {
-                widget.force_refresh(&app.ctx, cover_bytes);
-            }
-            app.refresh_taskbars();
-            return Some(LRESULT(0));
-        }
-
-        match msg {
-            WM_APP_TRACK_UPDATED | WM_APP_TIMELINE_UPDATED | WM_APP_LYRICS_UPDATED
-            | WM_APP_UPDATE_CHANGED => {
-                app.drain_events();
-                Some(LRESULT(0))
-            }
-            WM_SETTINGCHANGE => {
-                app.is_light_theme = settings::is_system_light_theme();
-                app.flyout.set_light_theme(app.is_light_theme);
-                app.settings_win.set_light_theme(app.is_light_theme);
-                let (animations_enabled, high_contrast) = read_system_accessibility();
-                app.animations_enabled = animations_enabled;
-                app.reduced_motion = !animations_enabled;
-                app.high_contrast = high_contrast;
-                app.recompute_accent();
-                if app.refresh_taskbar_mode() {
-                    app.apply_layout_mode(false);
-                }
-                app.sync_widget_layout();
-                app.push_settings_state();
-                app.render_all();
-                Some(LRESULT(0))
-            }
-            WM_DISPLAYCHANGE => {
-                app.refresh_taskbars();
-                app.update_fullscreen_hiding();
-                app.push_settings_state_if_status_changed();
-                Some(LRESULT(0))
-            }
-            WM_TIMER => {
-                match wparam.0 {
-                    TIMER_ANIM => {
-                        app.render_inner(false);
-                    }
-                    TIMER_LYRICS => {
-                        if app.update_active_lyric(true) {
-                            app.render_all();
-                        }
-                    }
-                    TIMER_ANCHOR => {
-                        app.refresh_taskbars();
-                        app.update_fullscreen_hiding();
-                        app.push_settings_state_if_status_changed();
-                        let mut hover_changed = false;
-                        for widget in app.widgets.iter_mut() {
-                            if widget.hidden_for_fullscreen {
-                                continue;
-                            }
-                            if widget.is_hovered && !cursor_inside_hwnd(widget.hwnd) {
-                                widget.tracking_mouse = false;
-                                hover_changed |= widget.set_hovered(false);
-                            }
-                        }
-                        if hover_changed {
-                            app.refresh_widget_widths();
-                            app.render_all();
-                        }
-                    }
-                    TIMER_UPDATE_CHECK => {
-                        if !app.preview_mode
-                            && updater::should_auto_check(
-                                app.last_update_check,
-                                updater::now_unix_secs(),
-                            )
-                        {
-                            if let Some(ref u) = app.updater {
-                                if !u.is_busy() {
-                                    u.check(false);
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-                Some(LRESULT(0))
-            }
-            _ => None,
-        }
-    });
-
-    handled.unwrap_or_else(|| default_wndproc(hwnd, msg, wparam, lparam))
-}
-
-unsafe extern "system" fn flyout_wndproc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    let handled = APP.with(|cell| {
-        let Ok(mut borrow) = cell.try_borrow_mut() else {
-            return None;
-        };
-        let Some(app) = borrow.as_mut() else {
-            return None;
-        };
-
-        match msg {
-            WM_ACTIVATE => {
-                if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE {
-                    app.flyout.cancel_drag();
-                    if !app.flyout.keep_open_preview {
-                        app.flyout.last_deactivated = Some(Instant::now());
-                        app.flyout_tracking_mouse = false;
-                        app.flyout.hide();
-                        app.set_progress_timer(false);
-                    }
-                }
-                Some(LRESULT(0))
-            }
-            WM_CAPTURECHANGED => {
-                if app.flyout.drag.take().is_some() {
-                    app.flyout.press_prev = false;
-                    app.flyout.press_play = false;
-                    app.flyout.press_next = false;
-                    app.flyout.press_mute = false;
-                    app.flyout.press_lyric = None;
-                    app.render_all();
-                }
-                Some(LRESULT(0))
-            }
-            WM_KEYDOWN => {
-                if wparam.0 as u16 == VK_ESCAPE.0 {
-                    app.flyout.hide();
-                    app.set_progress_timer(false);
-                    return Some(LRESULT(0));
-                }
-                None
-            }
-            WM_TIMER => {
-                if wparam.0 == TIMER_PROGRESS {
-                    app.render_all();
-                }
-                Some(LRESULT(0))
-            }
-            WM_MOUSEMOVE => {
-                if !app.flyout_tracking_mouse {
-                    let mut tme = TRACKMOUSEEVENT {
-                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE,
-                        hwndTrack: hwnd,
-                        dwHoverTime: 0,
-                    };
-                    let _ = TrackMouseEvent(&mut tme);
-                    app.flyout_tracking_mouse = true;
-                }
-                let (x, y) = mouse_xy_dip(lparam, app.flyout.scale);
-                let targets = app.current_flyout_lyric_targets();
-                let hover_changed = app.flyout.update_hover(x, y, &targets);
-                let drag_changed = match app.flyout.drag {
-                    Some(FlyoutDrag::Progress(_)) => {
-                        let ratio = FlyoutWindow::progress_ratio_at(x);
-                        app.flyout.drag = Some(FlyoutDrag::Progress(ratio));
-                        true
-                    }
-                    None => false,
-                };
-                if hover_changed || drag_changed {
-                    app.render_all();
-                }
-                Some(LRESULT(0))
-            }
-            WM_SETCURSOR => {
-                if (lparam.0 & 0xFFFF) as u32 == HTCLIENT {
-                    let cursor_id = if app.flyout.is_cursor_interactive() {
-                        IDC_HAND
-                    } else {
-                        IDC_ARROW
-                    };
-                    if let Ok(hcur) = LoadCursorW(None, cursor_id) {
-                        let _ = SetCursor(hcur);
-                    }
-                    return Some(LRESULT(1));
-                }
-                None
-            }
-            WM_MOUSELEAVE => {
-                app.flyout_tracking_mouse = false;
-                if app.flyout.clear_hover() {
-                    app.render_all();
-                }
-                Some(LRESULT(0))
-            }
-            WM_MOUSEWHEEL => {
-                let delta = ((wparam.0 >> 16) as i16) as i32;
-                let step = if delta > 0 { 5 } else { -5 };
-                if let Some(pct) = audio::adjust_app_volume(&app.track.source_app_token, step) {
-                    let now = Instant::now();
-                    for widget in app.widgets.iter_mut() {
-                        widget.volume_hud = Some((pct, now));
-                    }
-                    if step > 0 {
-                        app.flyout.volume_muted = false;
-                    }
-                    app.render_all();
-                }
-                Some(LRESULT(0))
-            }
-            WM_LBUTTONDOWN => {
-                let (x, y) = mouse_xy_dip(lparam, app.flyout.scale);
-                app.flyout.press_prev = false;
-                app.flyout.press_play = false;
-                app.flyout.press_next = false;
-                app.flyout.press_lyric = None;
-                app.flyout.press_mute = FlyoutWindow::hit_mute(x, y);
-
-                if let Some(ratio) = FlyoutWindow::hit_progress(x, y) {
-                    app.flyout.start_drag(FlyoutDrag::Progress(ratio));
-                } else {
-                    app.flyout.press_prev =
-                        point_in_rect(x, y, renderer::flyout_prev_rect(FLYOUT_WIDTH_DIP));
-                    app.flyout.press_play =
-                        point_in_rect(x, y, renderer::flyout_play_rect(FLYOUT_WIDTH_DIP));
-                    app.flyout.press_next =
-                        point_in_rect(x, y, renderer::flyout_next_rect(FLYOUT_WIDTH_DIP));
-                    let targets = app.current_flyout_lyric_targets();
-                    app.flyout.press_lyric = app
-                        .flyout
-                        .hit_lyric_slot(x, y, &targets)
-                        .and_then(|slot| targets[slot].map(|ms| (slot, ms)));
-                }
-                app.render_all();
-                Some(LRESULT(0))
-            }
-            WM_LBUTTONUP => {
-                let (x, y) = mouse_xy_dip(lparam, app.flyout.scale);
-
-                if let Some(drag) = app.flyout.drag.take() {
-                    app.flyout.cancel_drag();
-                    match drag {
-                        FlyoutDrag::Progress(_) => {
-                            let ratio = FlyoutWindow::progress_ratio_at(x);
-                            if app.track.duration_ms > 0 {
-                                let target_ms =
-                                    (app.track.duration_ms as f64 * ratio as f64).round() as i64;
-                                app.seek_to_ms(target_ms);
-                            }
-                        }
-                    }
-                    app.render_all();
-                    return Some(LRESULT(0));
-                }
-
-                let wp = app.flyout.press_prev;
-                let wpl = app.flyout.press_play;
-                let wn = app.flyout.press_next;
-                let wmute = app.flyout.press_mute;
-                let wlyric = app.flyout.press_lyric.take();
-                app.flyout.press_prev = false;
-                app.flyout.press_play = false;
-                app.flyout.press_next = false;
-                app.flyout.press_mute = false;
-
-                if wp && point_in_rect(x, y, renderer::flyout_prev_rect(FLYOUT_WIDTH_DIP)) {
-                    if let Some(ref s) = app.smtc {
-                        s.send(SmtcCommand::SkipPrevious);
-                    }
-                } else if wpl && point_in_rect(x, y, renderer::flyout_play_rect(FLYOUT_WIDTH_DIP)) {
-                    if app.preview_mode {
-                        app.track.is_playing = !app.track.is_playing;
-                    } else if let Some(ref s) = app.smtc {
-                        s.send(SmtcCommand::TogglePlayPause);
-                    }
-                } else if wn && point_in_rect(x, y, renderer::flyout_next_rect(FLYOUT_WIDTH_DIP)) {
-                    if let Some(ref s) = app.smtc {
-                        s.send(SmtcCommand::SkipNext);
-                    }
-                } else if wmute && FlyoutWindow::hit_mute(x, y) {
-                    app.toggle_flyout_mute();
-                } else if FlyoutWindow::hit_cover(x, y) {
-                    app.flyout.hide();
-                    app.set_progress_timer(false);
-                    if let Some(ref s) = app.smtc {
-                        s.send(SmtcCommand::FocusActiveApp);
-                    }
-                } else if let Some((slot, target_ms)) = wlyric {
-                    if point_in_rect(x, y, renderer::flyout_lyric_row_rect(FLYOUT_WIDTH_DIP, slot))
-                    {
-                        app.seek_to_ms(target_ms);
-                    }
-                }
-                app.render_all();
-                Some(LRESULT(0))
-            }
-            _ => None,
-        }
-    });
-
-    handled.unwrap_or_else(|| default_wndproc(hwnd, msg, wparam, lparam))
-}
-
-unsafe extern "system" fn tray_wndproc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    // Open the modal context menu outside APP's RefCell borrow so re-entrant
-    // messages (timers, updates, WM_NULL) are processed cleanly.
-    if msg == WM_TRAY_ICON && TrayIcon::is_context_click(lparam) {
-        let status = APP.with(|cell| {
-            cell.try_borrow()
-                .ok()
-                .and_then(|b| b.as_ref().map(|a| a.update_status.clone()))
-                .unwrap_or(UpdateStatus::Idle)
-        });
-        let cmd = show_context_menu(hwnd, &status);
-        APP.with(|cell| {
-            if let Ok(mut borrow) = cell.try_borrow_mut() {
-                if let Some(app) = borrow.as_mut() {
-                    app.handle_context_cmd(cmd);
-                }
-            }
-        });
-        return LRESULT(0);
-    }
-
-    let handled = APP.with(|cell| {
-        let Ok(mut borrow) = cell.try_borrow_mut() else {
-            return None;
-        };
-        let Some(app) = borrow.as_mut() else {
-            return None;
-        };
-
-        if msg == WM_TRAY_ICON {
-            if TrayIcon::is_left_click(lparam) {
-                app.prepare_open_settings_window();
-            }
-            return Some(LRESULT(0));
-        } else if let Some(ref t) = app.tray {
-            if t.taskbar_created_msg != 0 && msg == t.taskbar_created_msg {
-                t.re_add();
-                return Some(LRESULT(0));
-            }
-        }
-        None
-    });
-
-    handled.unwrap_or_else(|| default_wndproc(hwnd, msg, wparam, lparam))
-}
-
-unsafe extern "system" fn settings_wndproc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    match msg {
-        WM_APP_SHOW_SETTINGS => {
-            APP.with(|cell| {
-                if let Ok(mut b) = cell.try_borrow_mut() {
-                    if let Some(a) = b.as_mut() {
-                        a.prepare_open_settings_window();
-                    }
-                }
-            });
-            return LRESULT(0);
-        }
-        WM_APP_WEBVIEW_MSG => {
-            let events = APP.with(|cell| {
-                cell.try_borrow_mut()
-                    .ok()
-                    .and_then(|mut b| b.as_mut().map(|a| a.settings_win.drain_events()))
-                    .unwrap_or_default()
-            });
-            for ev in events {
-                match ev {
-                    SettingsProcessEvent::Exited => {
-                        APP.with(|cell| {
-                            if let Ok(mut b) = cell.try_borrow_mut() {
-                                if let Some(app) = b.as_mut() {
-                                    app.settings_win.mark_exited();
-                                }
-                            }
-                        });
-                    }
-                    SettingsProcessEvent::Action(raw) => {
-                        let Some(action) = parse_js_action(&raw) else {
-                            continue;
-                        };
-                        APP.with(|cell| {
-                            if let Ok(mut b) = cell.try_borrow_mut() {
-                                if let Some(app) = b.as_mut() {
-                                    app.handle_settings_action(action);
-                                }
-                            }
-                        });
-                    }
-                }
-            }
-            return LRESULT(0);
-        }
-        _ => {}
-    }
-
-    default_wndproc(hwnd, msg, wparam, lparam)
 }
 
 #[cfg(test)]
@@ -2566,17 +1956,26 @@ mod tests {
 
     #[test]
     fn widget_width_matches_compact_variants() {
-        assert_eq!(widget_width_dip(false, true, false, true, true), EXPANDED_WIDTH_DIP);
+        assert_eq!(
+            widget_width_dip(false, true, false, true, true),
+            EXPANDED_WIDTH_DIP
+        );
         assert_eq!(
             widget_width_dip(false, true, false, false, true),
             EXPANDED_MINIMAL_WIDTH_DIP
         );
-        assert_eq!(widget_width_dip(false, false, false, true, true), COMPACT_WIDTH_DIP);
+        assert_eq!(
+            widget_width_dip(false, false, false, true, true),
+            COMPACT_WIDTH_DIP
+        );
         assert_eq!(
             widget_width_dip(false, false, false, false, true),
             COMPACT_MINIMAL_WIDTH_DIP
         );
-        assert_eq!(widget_width_dip(true, true, false, true, true), SMALL_EXPANDED_WIDTH_DIP);
+        assert_eq!(
+            widget_width_dip(true, true, false, true, true),
+            SMALL_EXPANDED_WIDTH_DIP
+        );
         assert_eq!(
             widget_width_dip(true, true, false, false, true),
             SMALL_EXPANDED_MINIMAL_WIDTH_DIP
@@ -2590,8 +1989,14 @@ mod tests {
             SMALL_COMPACT_MINIMAL_WIDTH_DIP
         );
         // Single-line width ignores lyrics mode and only applies in compact mode.
-        assert_eq!(widget_width_dip(true, true, true, true, true), SMALL_SINGLE_WIDTH_DIP);
-        assert_eq!(widget_width_dip(true, false, true, true, true), SMALL_SINGLE_WIDTH_DIP);
+        assert_eq!(
+            widget_width_dip(true, true, true, true, true),
+            SMALL_SINGLE_WIDTH_DIP
+        );
+        assert_eq!(
+            widget_width_dip(true, false, true, true, true),
+            SMALL_SINGLE_WIDTH_DIP
+        );
         assert_eq!(
             widget_width_dip(true, true, true, false, true),
             SMALL_SINGLE_MINIMAL_WIDTH_DIP
@@ -2632,8 +2037,14 @@ mod tests {
     fn resolve_accent_respects_source() {
         let cover = Some((0.9, 0.2, 0.1));
         let custom = 0x00A6_B814; // #14B8A6
-        assert_eq!(resolve_accent(AccentSource::Cover, custom, cover, false), cover);
-        assert_eq!(resolve_accent(AccentSource::Cover, custom, None, false), None);
+        assert_eq!(
+            resolve_accent(AccentSource::Cover, custom, cover, false),
+            cover
+        );
+        assert_eq!(
+            resolve_accent(AccentSource::Cover, custom, None, false),
+            None
+        );
 
         let c = resolve_accent(AccentSource::Custom, custom, cover, false).unwrap();
         assert!((c.0 - 0x14 as f32 / 255.0).abs() < 1e-5);
@@ -2668,17 +2079,22 @@ mod tests {
         assert!(!rect_covers_monitor(rect(100, 100, 800, 600), monitor));
         // Monitor on the right side of a multi-monitor setup.
         let right_monitor = rect(1920, 0, 3840, 1080);
-        assert!(rect_covers_monitor(rect(1920, 0, 3840, 1080), right_monitor));
-        assert!(!rect_covers_monitor(rect(1920, 0, 3840, 1040), right_monitor));
+        assert!(rect_covers_monitor(
+            rect(1920, 0, 3840, 1080),
+            right_monitor
+        ));
+        assert!(!rect_covers_monitor(
+            rect(1920, 0, 3840, 1040),
+            right_monitor
+        ));
         // Degenerate/empty rects never count.
         assert!(!rect_covers_monitor(rect(0, 0, 0, 0), monitor));
     }
 
     #[test]
     fn flyout_lyric_transition_endpoints() {
-        let approx = |a: [f32; 5], b: [f32; 5]| {
-            a.iter().zip(b.iter()).all(|(x, y)| (x - y).abs() < 1e-6)
-        };
+        let approx =
+            |a: [f32; 5], b: [f32; 5]| a.iter().zip(b.iter()).all(|(x, y)| (x - y).abs() < 1e-6);
         let (y0, a0) = renderer::flyout_lyric_transition(0.0, 1.0);
         assert!((y0 - 24.0).abs() < 1e-4);
         assert!(approx(a0, [0.46, 1.0, 0.46, 0.20, 0.0]));

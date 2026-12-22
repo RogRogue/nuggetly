@@ -1,6 +1,7 @@
 use crate::state::{format_time_ms, to_wide_null};
 use std::time::Instant;
 use windows::core::{Interface, PCWSTR};
+use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, SIZE};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
@@ -8,22 +9,20 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap, ID2D1BitmapBrush, ID2D1Factory, ID2D1LinearGradientBrush,
-    ID2D1RenderTarget, ID2D1SolidColorBrush, D2D1_BITMAP_BRUSH_PROPERTIES,
-    D2D1_BRUSH_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NONE,
-    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
-    D2D1_GAMMA_2_2, D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS,
-    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_RENDER_TARGET_PROPERTIES,
+    ID2D1RenderTarget, ID2D1SolidColorBrush, D2D1_BITMAP_BRUSH_PROPERTIES, D2D1_BRUSH_PROPERTIES,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_GAMMA_2_2,
+    D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES,
     D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
-    D2D1_ELLIPSE,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_RANGE,
-    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
+    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetSysColor, ReleaseDC,
@@ -38,7 +37,6 @@ use windows::Win32::Graphics::Imaging::{
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
-use windows::Foundation::Numerics::Matrix3x2;
 
 #[derive(Clone, Copy)]
 pub struct Rgba(pub f32, pub f32, pub f32, pub f32);
@@ -141,13 +139,23 @@ impl UiPalette {
         if self.high_contrast {
             Rgba(self.text_rgb.0, self.text_rgb.1, self.text_rgb.2, 1.0)
         } else {
-            Rgba(self.text_rgb.0, self.text_rgb.1, self.text_rgb.2, normal_alpha)
+            Rgba(
+                self.text_rgb.0,
+                self.text_rgb.1,
+                self.text_rgb.2,
+                normal_alpha,
+            )
         }
     }
 
     pub fn accent(&self, normal_alpha: f32) -> Rgba {
         if self.high_contrast {
-            Rgba(self.highlight_rgb.0, self.highlight_rgb.1, self.highlight_rgb.2, 1.0)
+            Rgba(
+                self.highlight_rgb.0,
+                self.highlight_rgb.1,
+                self.highlight_rgb.2,
+                1.0,
+            )
         } else if let Some((r, g, b)) = self.accent {
             Rgba(r, g, b, normal_alpha)
         } else {
@@ -176,11 +184,21 @@ impl UiPalette {
     }
 
     pub fn highlight(&self) -> Rgba {
-        Rgba(self.highlight_rgb.0, self.highlight_rgb.1, self.highlight_rgb.2, 1.0)
+        Rgba(
+            self.highlight_rgb.0,
+            self.highlight_rgb.1,
+            self.highlight_rgb.2,
+            1.0,
+        )
     }
 
     pub fn highlight_text(&self) -> Rgba {
-        Rgba(self.highlight_text_rgb.0, self.highlight_text_rgb.1, self.highlight_text_rgb.2, 1.0)
+        Rgba(
+            self.highlight_text_rgb.0,
+            self.highlight_text_rgb.1,
+            self.highlight_text_rgb.2,
+            1.0,
+        )
     }
 }
 
@@ -253,30 +271,156 @@ impl RenderContext {
             let ui_font = "Segoe UI Variable Text";
             let icon_font = "Segoe Fluent Icons";
 
-            let fmt_tb_title = make_text_format(&dwrite_factory, ui_font, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING)?;
-            let fmt_tb_artist = make_text_format(&dwrite_factory, ui_font, 11.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?;
-            let fmt_tb_lyric = make_text_format(&dwrite_factory, ui_font, 11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?;
-            let fmt_tb_icon = make_text_format(&dwrite_factory, icon_font, 11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?;
-            let fmt_tb_note = make_text_format(&dwrite_factory, icon_font, 14.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            let fmt_tb_title = make_text_format(
+                &dwrite_factory,
+                ui_font,
+                12.0,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?;
+            let fmt_tb_artist = make_text_format(
+                &dwrite_factory,
+                ui_font,
+                11.0,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?;
+            let fmt_tb_lyric = make_text_format(
+                &dwrite_factory,
+                ui_font,
+                11.5,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?;
+            let fmt_tb_icon = make_text_format(
+                &dwrite_factory,
+                icon_font,
+                11.5,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            )?;
+            let fmt_tb_note = make_text_format(
+                &dwrite_factory,
+                icon_font,
+                14.0,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            )?;
 
             // Small-taskbar compact variants: slightly smaller so two rows fit a 28-32 dip strip
-            let fmt_tb_title_sm = make_text_format(&dwrite_factory, ui_font, 10.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING)?;
-            let fmt_tb_artist_sm = make_text_format(&dwrite_factory, ui_font, 9.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?;
-            let fmt_tb_lyric_sm = make_text_format(&dwrite_factory, ui_font, 9.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?;
-            let fmt_tb_icon_sm = make_text_format(&dwrite_factory, icon_font, 9.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?;
-            let fmt_tb_note_sm = make_text_format(&dwrite_factory, icon_font, 11.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            let fmt_tb_title_sm = make_text_format(
+                &dwrite_factory,
+                ui_font,
+                10.5,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?;
+            let fmt_tb_artist_sm = make_text_format(
+                &dwrite_factory,
+                ui_font,
+                9.5,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?;
+            let fmt_tb_lyric_sm = make_text_format(
+                &dwrite_factory,
+                ui_font,
+                9.5,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?;
+            let fmt_tb_icon_sm = make_text_format(
+                &dwrite_factory,
+                icon_font,
+                9.5,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            )?;
+            let fmt_tb_note_sm = make_text_format(
+                &dwrite_factory,
+                icon_font,
+                11.0,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            )?;
 
-            let fmt_fl_title = make_text_format(&dwrite_factory, ui_font, 14.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING)?;
-            let fmt_fl_artist = make_text_format(&dwrite_factory, ui_font, 12.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?;
-            let fmt_fl_album = make_text_format(&dwrite_factory, ui_font, 11.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?;
-            let fmt_fl_time_l = make_text_format(&dwrite_factory, ui_font, 10.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?;
-            let fmt_fl_time_r = make_text_format(&dwrite_factory, ui_font, 10.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING)?;
-            let fmt_fl_icon_sm = make_text_format(&dwrite_factory, icon_font, 13.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?;
-            let fmt_fl_icon_lg = make_text_format(&dwrite_factory, icon_font, 14.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?;
-            let fmt_fl_note = make_text_format(&dwrite_factory, icon_font, 28.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?;
-            let fmt_fl_lyric_active = make_text_format(&dwrite_factory, ui_font, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?;
-            let fmt_fl_lyric_dim = make_text_format(&dwrite_factory, ui_font, 11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?;
-            let fmt_fl_lyric_far = make_text_format(&dwrite_factory, ui_font, 10.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            let fmt_fl_title = make_text_format(
+                &dwrite_factory,
+                ui_font,
+                14.5,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?;
+            let fmt_fl_artist = make_text_format(
+                &dwrite_factory,
+                ui_font,
+                12.5,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?;
+            let fmt_fl_album = make_text_format(
+                &dwrite_factory,
+                ui_font,
+                11.0,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?;
+            let fmt_fl_time_l = make_text_format(
+                &dwrite_factory,
+                ui_font,
+                10.5,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?;
+            let fmt_fl_time_r = make_text_format(
+                &dwrite_factory,
+                ui_font,
+                10.5,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_TRAILING,
+            )?;
+            let fmt_fl_icon_sm = make_text_format(
+                &dwrite_factory,
+                icon_font,
+                13.0,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            )?;
+            let fmt_fl_icon_lg = make_text_format(
+                &dwrite_factory,
+                icon_font,
+                14.0,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            )?;
+            let fmt_fl_note = make_text_format(
+                &dwrite_factory,
+                icon_font,
+                28.0,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            )?;
+            let fmt_fl_lyric_active = make_text_format(
+                &dwrite_factory,
+                ui_font,
+                13.0,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            )?;
+            let fmt_fl_lyric_dim = make_text_format(
+                &dwrite_factory,
+                ui_font,
+                11.5,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            )?;
+            let fmt_fl_lyric_far = make_text_format(
+                &dwrite_factory,
+                ui_font,
+                10.5,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            )?;
 
             // Enable character ellipsis trimming on single-line flyout artist/album/lyric text
             set_ellipsis(&dwrite_factory, &fmt_fl_artist);
@@ -426,7 +570,11 @@ impl RenderContext {
                 g *= k;
                 b *= k;
             }
-            Some((r.clamp(0.15, 0.88), g.clamp(0.15, 0.88), b.clamp(0.15, 0.88)))
+            Some((
+                r.clamp(0.15, 0.88),
+                g.clamp(0.15, 0.88),
+                b.clamp(0.15, 0.88),
+            ))
         }
     }
 }
@@ -434,8 +582,6 @@ impl RenderContext {
 pub struct LayeredSurface {
     pub width: i32,
     pub height: i32,
-    #[allow(dead_code)]
-    pub dpi: f32,
     wic_bitmap: IWICBitmap,
     pub rt: ID2D1RenderTarget,
     hdc_mem: HDC,
@@ -459,7 +605,12 @@ impl Drop for LayeredSurface {
 }
 
 impl LayeredSurface {
-    pub fn new(ctx: &RenderContext, width: i32, height: i32, dpi: f32) -> windows::core::Result<Self> {
+    pub fn new(
+        ctx: &RenderContext,
+        width: i32,
+        height: i32,
+        dpi: f32,
+    ) -> windows::core::Result<Self> {
         unsafe {
             let w = width.max(1) as u32;
             let h = height.max(1) as u32;
@@ -509,7 +660,6 @@ impl LayeredSurface {
             Ok(Self {
                 width: w as i32,
                 height: h as i32,
-                dpi,
                 wic_bitmap,
                 rt,
                 hdc_mem,
@@ -533,7 +683,11 @@ impl LayeredSurface {
             let stride = (self.width * 4) as u32;
             let buf_size = (self.width * self.height * 4) as usize;
             let dst = std::slice::from_raw_parts_mut(self.dib_bits, buf_size);
-            if self.wic_bitmap.CopyPixels(std::ptr::null(), stride, dst).is_err() {
+            if self
+                .wic_bitmap
+                .CopyPixels(std::ptr::null(), stride, dst)
+                .is_err()
+            {
                 return;
             }
 
@@ -597,15 +751,27 @@ impl TaskbarMetrics {
     }
 
     pub fn cover_size(&self) -> f32 {
-        if self.compact { 22.0 } else { 32.0 }
+        if self.compact {
+            22.0
+        } else {
+            32.0
+        }
     }
 
     pub fn cover_left(&self) -> f32 {
-        if self.compact { 4.0 } else { 7.0 }
+        if self.compact {
+            4.0
+        } else {
+            7.0
+        }
     }
 
     pub fn cover_radius(&self) -> f32 {
-        if self.compact { 3.0 } else { 4.0 }
+        if self.compact {
+            3.0
+        } else {
+            4.0
+        }
     }
 
     pub fn cover_rect(&self) -> D2D_RECT_F {
@@ -621,7 +787,11 @@ impl TaskbarMetrics {
 
     pub fn text_left(&self) -> f32 {
         if self.show_cover {
-            if self.compact { 30.0 } else { 49.0 }
+            if self.compact {
+                30.0
+            } else {
+                49.0
+            }
         } else if self.compact {
             8.0
         } else {
@@ -631,11 +801,19 @@ impl TaskbarMetrics {
 
     /// Horizontal space reserved for the transport controls plus gap before the text.
     pub fn controls_reserve(&self) -> f32 {
-        if self.compact { 76.0 } else { 101.0 }
+        if self.compact {
+            76.0
+        } else {
+            101.0
+        }
     }
 
     pub fn trailing_pad(&self) -> f32 {
-        if self.compact { 8.0 } else { 12.0 }
+        if self.compact {
+            8.0
+        } else {
+            12.0
+        }
     }
 
     pub fn text_right(&self, show_controls: bool) -> f32 {
@@ -647,11 +825,19 @@ impl TaskbarMetrics {
     }
 
     pub fn line_height(&self) -> f32 {
-        if self.compact { 12.0 } else { 16.0 }
+        if self.compact {
+            12.0
+        } else {
+            16.0
+        }
     }
 
     pub fn bottom_line_height(&self) -> f32 {
-        if self.compact { 12.0 } else { 15.5 }
+        if self.compact {
+            12.0
+        } else {
+            15.5
+        }
     }
 
     pub fn title_y(&self) -> f32 {
@@ -667,7 +853,11 @@ impl TaskbarMetrics {
     }
 
     pub fn button_size(&self) -> f32 {
-        if self.compact { 20.0 } else { 28.0 }
+        if self.compact {
+            20.0
+        } else {
+            28.0
+        }
     }
 
     pub fn button_radius(&self) -> f32 {
@@ -772,11 +962,31 @@ pub fn draw_taskbar_widget(
     };
     let palette = UiPalette::resolve(p.high_contrast, p.is_light, p.accent_rgb, sys);
     let ink = palette.ink;
-    let title_fmt = if p.compact { &ctx.fmt_tb_title_sm } else { &ctx.fmt_tb_title };
-    let artist_fmt = if p.compact { &ctx.fmt_tb_artist_sm } else { &ctx.fmt_tb_artist };
-    let lyric_fmt = if p.compact { &ctx.fmt_tb_lyric_sm } else { &ctx.fmt_tb_lyric };
-    let icon_fmt = if p.compact { &ctx.fmt_tb_icon_sm } else { &ctx.fmt_tb_icon };
-    let note_fmt = if p.compact { &ctx.fmt_tb_note_sm } else { &ctx.fmt_tb_note };
+    let title_fmt = if p.compact {
+        &ctx.fmt_tb_title_sm
+    } else {
+        &ctx.fmt_tb_title
+    };
+    let artist_fmt = if p.compact {
+        &ctx.fmt_tb_artist_sm
+    } else {
+        &ctx.fmt_tb_artist
+    };
+    let lyric_fmt = if p.compact {
+        &ctx.fmt_tb_lyric_sm
+    } else {
+        &ctx.fmt_tb_lyric
+    };
+    let icon_fmt = if p.compact {
+        &ctx.fmt_tb_icon_sm
+    } else {
+        &ctx.fmt_tb_icon
+    };
+    let note_fmt = if p.compact {
+        &ctx.fmt_tb_note_sm
+    } else {
+        &ctx.fmt_tb_note
+    };
 
     unsafe {
         rt.BeginDraw();
@@ -845,8 +1055,14 @@ pub fn draw_taskbar_widget(
                 };
                 if let Ok(b) = solid_brush(rt, glint) {
                     rt.DrawLine(
-                        D2D_POINT_2F { x: capsule_radius, y: 1.2 },
-                        D2D_POINT_2F { x: (p.width_dip - capsule_radius).max(capsule_radius), y: 1.2 },
+                        D2D_POINT_2F {
+                            x: capsule_radius,
+                            y: 1.2,
+                        },
+                        D2D_POINT_2F {
+                            x: (p.width_dip - capsule_radius).max(capsule_radius),
+                            y: 1.2,
+                        },
                         &b,
                         1.0,
                         None,
@@ -858,7 +1074,12 @@ pub fn draw_taskbar_widget(
                 let bd_color = if let Some((ar, ag, ab)) = palette.accent {
                     Rgba(ar, ag, ab, 0.34 * p.hover_alpha)
                 } else {
-                    Rgba(ink, ink, ink, if p.is_light { 0.12 } else { 0.10 } * p.hover_alpha)
+                    Rgba(
+                        ink,
+                        ink,
+                        ink,
+                        if p.is_light { 0.12 } else { 0.10 } * p.hover_alpha,
+                    )
                 };
                 if let Ok(b) = solid_brush(rt, Rgba(ink, ink, ink, bg_alpha)) {
                     rt.FillRoundedRectangle(&rrect, &b);
@@ -874,8 +1095,14 @@ pub fn draw_taskbar_widget(
                 };
                 if let Ok(b) = solid_brush(rt, hover_glint) {
                     rt.DrawLine(
-                        D2D_POINT_2F { x: capsule_radius, y: 1.2 },
-                        D2D_POINT_2F { x: (p.width_dip - capsule_radius).max(capsule_radius), y: 1.2 },
+                        D2D_POINT_2F {
+                            x: capsule_radius,
+                            y: 1.2,
+                        },
+                        D2D_POINT_2F {
+                            x: (p.width_dip - capsule_radius).max(capsule_radius),
+                            y: 1.2,
+                        },
                         &b,
                         1.0,
                         None,
@@ -1061,7 +1288,11 @@ pub fn draw_taskbar_widget(
                 Rgba(ink, ink, ink, 0.65)
             };
             let bottom_fmt = if p.lyrics_mode { lyric_fmt } else { artist_fmt };
-            let timed_opt = if p.lyrics_mode { p.timed_lyric_ms } else { None };
+            let timed_opt = if p.lyrics_mode {
+                p.timed_lyric_ms
+            } else {
+                None
+            };
             let bottom_sig = format!("{}\0{:?}", p.bottom_text, timed_opt);
             p.bottom_marquee.reset_if_changed(&bottom_sig, timed_opt);
 
@@ -1260,11 +1491,7 @@ pub fn flyout_mute_rect() -> D2D_RECT_F {
     }
 }
 
-pub fn draw_flyout(
-    ctx: &RenderContext,
-    surface: &LayeredSurface,
-    p: FlyoutDrawParams<'_>,
-) -> bool {
+pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawParams<'_>) -> bool {
     let rt = &surface.rt;
     let mut needs_anim = false;
     let sys = if p.high_contrast {
@@ -1364,7 +1591,9 @@ pub fn draw_flyout(
             let cx = (cover_rect.left + cover_rect.right) * 0.5;
             let cy = (cover_rect.top + cover_rect.bottom) * 0.5;
             let glow_r = 78.0_f32;
-            if let Ok(sc) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
+            if let Ok(sc) =
+                rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+            {
                 let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
                     center: D2D_POINT_2F { x: cx, y: cy },
                     gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
@@ -1535,7 +1764,12 @@ pub fn draw_flyout(
         let progress_fill_col = if palette.high_contrast {
             palette.highlight()
         } else if let Some((ar, ag, ab)) = palette.accent {
-            Rgba(ar * 0.55 + ink * 0.45, ag * 0.55 + ink * 0.45, ab * 0.55 + ink * 0.45, 0.94)
+            Rgba(
+                ar * 0.55 + ink * 0.45,
+                ag * 0.55 + ink * 0.45,
+                ab * 0.55 + ink * 0.45,
+                0.94,
+            )
         } else {
             Rgba(ink, ink, ink, 0.91)
         };
@@ -1621,7 +1855,11 @@ pub fn draw_flyout(
             rt,
             flyout_mute_rect(),
             12.0,
-            if p.volume_muted { "\u{E74F}" } else { "\u{E767}" },
+            if p.volume_muted {
+                "\u{E74F}"
+            } else {
+                "\u{E767}"
+            },
             &ctx.fmt_fl_icon_sm,
             p.hover_mute,
             p.press_mute,
@@ -1667,7 +1905,10 @@ pub fn draw_flyout(
                 if let Ok(tb) = solid_brush(rt, top_edge) {
                     rt.DrawLine(
                         D2D_POINT_2F { x: 18.0, y: 179.0 },
-                        D2D_POINT_2F { x: p.width_dip - 18.0, y: 179.0 },
+                        D2D_POINT_2F {
+                            x: p.width_dip - 18.0,
+                            y: 179.0,
+                        },
                         &tb,
                         1.0,
                         None,
@@ -1686,9 +1927,17 @@ pub fn draw_flyout(
                 palette.highlight()
             } else if let Some((ar, ag, ab)) = palette.accent {
                 let alpha = if active_pressed {
-                    if p.is_light { 0.10 } else { 0.15 }
+                    if p.is_light {
+                        0.10
+                    } else {
+                        0.15
+                    }
                 } else if active_hovered {
-                    if p.is_light { 0.19 } else { 0.26 }
+                    if p.is_light {
+                        0.19
+                    } else {
+                        0.26
+                    }
                 } else if p.is_light {
                     0.14
                 } else {
@@ -1784,7 +2033,11 @@ pub fn draw_flyout(
                         radiusY: 5.0,
                     };
                     let row_alpha = if is_pressed {
-                        if p.is_light { 0.09 } else { 0.07 }
+                        if p.is_light {
+                            0.09
+                        } else {
+                            0.07
+                        }
                     } else if p.is_light {
                         0.06
                     } else {
@@ -1872,7 +2125,8 @@ fn draw_rounded_cover(
             let bb_props = D2D1_BITMAP_BRUSH_PROPERTIES {
                 extendModeX: D2D1_EXTEND_MODE_CLAMP,
                 extendModeY: D2D1_EXTEND_MODE_CLAMP,
-                interpolationMode: windows::Win32::Graphics::Direct2D::D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                interpolationMode:
+                    windows::Win32::Graphics::Direct2D::D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
             };
             let brush_props = D2D1_BRUSH_PROPERTIES {
                 opacity: 1.0,
@@ -2031,7 +2285,10 @@ fn draw_marquee_line(
         };
 
         if reduced_motion || text_w <= viewport_w {
-            rt.PushAxisAlignedClip(&clip_rect, windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            rt.PushAxisAlignedClip(
+                &clip_rect,
+                windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            );
             rt.DrawTextLayout(
                 D2D_POINT_2F { x, y },
                 &layout,
@@ -2139,7 +2396,8 @@ fn draw_marquee_line(
         let layer_params = D2D1_LAYER_PARAMETERS {
             contentBounds: clip_rect,
             geometricMask: std::mem::ManuallyDrop::new(None),
-            maskAntialiasMode: windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskAntialiasMode:
+                windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
             maskTransform: Matrix3x2::identity(),
             opacity: 1.0,
             opacityBrush: std::mem::ManuallyDrop::new(grad_brush.map(|b| b.cast().unwrap())),
@@ -2188,12 +2446,22 @@ pub(crate) fn draw_simple_text(
     let wide: Vec<u16> = text.encode_utf16().collect();
     unsafe {
         if let Ok(brush) = solid_brush(rt, color) {
-            rt.DrawText(&wide, fmt, &rect, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+            rt.DrawText(
+                &wide,
+                fmt,
+                &rect,
+                &brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
         }
     }
 }
 
-pub(crate) fn solid_brush(rt: &ID2D1RenderTarget, c: Rgba) -> windows::core::Result<ID2D1SolidColorBrush> {
+pub(crate) fn solid_brush(
+    rt: &ID2D1RenderTarget,
+    c: Rgba,
+) -> windows::core::Result<ID2D1SolidColorBrush> {
     unsafe { rt.CreateSolidColorBrush(&c.to_d2d(), None) }
 }
 
@@ -2325,7 +2593,14 @@ mod tests {
         assert_eq!(normal.accent(0.5).3, 0.5);
         assert!((normal.text(0.5).3 - 0.5).abs() < 1e-6);
         // COLORREF 0x00BBGGRR -> red is the low byte.
-        assert_eq!(colorref_to_rgb(0x00332211), (0x11 as f32 / 255.0, 0x22 as f32 / 255.0, 0x33 as f32 / 255.0));
+        assert_eq!(
+            colorref_to_rgb(0x00332211),
+            (
+                0x11 as f32 / 255.0,
+                0x22 as f32 / 255.0,
+                0x33 as f32 / 255.0
+            )
+        );
     }
 
     #[test]

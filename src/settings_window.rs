@@ -3,7 +3,7 @@ use crate::settings::{
     colorref_to_hex, display_app_name, parse_hex_color_to_colorref, AccentSource, AppLanguage,
     CompactTaskbarMode, FilterMode, TaskbarTarget, WidgetPosition,
 };
-use crate::state::{to_wide_null, WM_APP_WEBVIEW_MSG};
+use crate::state::{to_wide_null, WM_APP_SETTINGS_IPC};
 use crate::updater::{self, UpdateErrorKind, UpdateStatus};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -98,7 +98,7 @@ struct JsMessage {
     text: Option<String>,
 }
 
-pub fn parse_js_action(raw: &str) -> Option<SettingsAction> {
+pub fn parse_settings_action(raw: &str) -> Option<SettingsAction> {
     let msg: JsMessage = serde_json::from_str(raw).ok()?;
     match msg.kind.as_str() {
         "ready" => Some(SettingsAction::Ready),
@@ -108,10 +108,14 @@ pub fn parse_js_action(raw: &str) -> Option<SettingsAction> {
         "toggleControls" => Some(SettingsAction::ToggleControls),
         "toggleShowCover" => Some(SettingsAction::ToggleShowCover),
         "setBackgroundOpacity" => match msg.value {
-            Some(v) if (0..=100).contains(&v) => Some(SettingsAction::SetBackgroundOpacity(v as u32)),
+            Some(v) if (0..=100).contains(&v) => {
+                Some(SettingsAction::SetBackgroundOpacity(v as u32))
+            }
             _ => None,
         },
-        "setAccentSource" => AccentSource::from_str(msg.source.as_deref()?).map(SettingsAction::SetAccentSource),
+        "setAccentSource" => {
+            AccentSource::from_str(msg.source.as_deref()?).map(SettingsAction::SetAccentSource)
+        }
         "setAccentColor" => {
             parse_hex_color_to_colorref(msg.color.as_deref()?).map(SettingsAction::SetAccentColor)
         }
@@ -128,7 +132,9 @@ pub fn parse_js_action(raw: &str) -> Option<SettingsAction> {
         },
         "setCompactTaskbar" => match msg.mode.as_deref()? {
             "auto" => Some(SettingsAction::SetCompactTaskbar(CompactTaskbarMode::Auto)),
-            "always" => Some(SettingsAction::SetCompactTaskbar(CompactTaskbarMode::Always)),
+            "always" => Some(SettingsAction::SetCompactTaskbar(
+                CompactTaskbarMode::Always,
+            )),
             "never" => Some(SettingsAction::SetCompactTaskbar(CompactTaskbarMode::Never)),
             _ => None,
         },
@@ -350,7 +356,7 @@ impl SettingsWindow {
                             unsafe {
                                 let _ = PostMessageW(
                                     HWND(hwnd_bits as *mut _),
-                                    WM_APP_WEBVIEW_MSG,
+                                    WM_APP_SETTINGS_IPC,
                                     WPARAM(0),
                                     LPARAM(0),
                                 );
@@ -364,7 +370,7 @@ impl SettingsWindow {
                 unsafe {
                     let _ = PostMessageW(
                         HWND(hwnd_bits as *mut _),
-                        WM_APP_WEBVIEW_MSG,
+                        WM_APP_SETTINGS_IPC,
                         WPARAM(0),
                         LPARAM(0),
                     );
@@ -683,114 +689,147 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_js_action_variants() {
-        assert_eq!(parse_js_action(r#"{"type":"ready"}"#), Some(SettingsAction::Ready));
-        assert_eq!(parse_js_action(r#"{"type":"close"}"#), Some(SettingsAction::Close));
+    fn parse_settings_action_variants() {
         assert_eq!(
-            parse_js_action(r#"{"type":"setTab","tab":"media"}"#),
+            parse_settings_action(r#"{"type":"ready"}"#),
+            Some(SettingsAction::Ready)
+        );
+        assert_eq!(
+            parse_settings_action(r#"{"type":"close"}"#),
+            Some(SettingsAction::Close)
+        );
+        assert_eq!(
+            parse_settings_action(r#"{"type":"setTab","tab":"media"}"#),
             Some(SettingsAction::SelectTab(SettingsTab::Media))
         );
         assert_eq!(
-            parse_js_action(r#"{"type":"setTab","tab":"appearance"}"#),
+            parse_settings_action(r#"{"type":"setTab","tab":"appearance"}"#),
             Some(SettingsAction::SelectTab(SettingsTab::Appearance))
         );
         assert_eq!(
-            parse_js_action(r#"{"type":"setPosition","position":"right"}"#),
+            parse_settings_action(r#"{"type":"setPosition","position":"right"}"#),
             Some(SettingsAction::SetPosition(WidgetPosition::Right))
         );
         assert_eq!(
-            parse_js_action(r#"{"type":"setTaskbarTarget","target":"secondary"}"#),
+            parse_settings_action(r#"{"type":"setTaskbarTarget","target":"secondary"}"#),
             Some(SettingsAction::SetTaskbarTarget(TaskbarTarget::Secondary))
         );
         assert_eq!(
-            parse_js_action(r#"{"type":"setTaskbarTarget","target":"all"}"#),
+            parse_settings_action(r#"{"type":"setTaskbarTarget","target":"all"}"#),
             Some(SettingsAction::SetTaskbarTarget(TaskbarTarget::All))
         );
         assert_eq!(
-            parse_js_action(r#"{"type":"setTaskbarTarget","target":"primary"}"#),
+            parse_settings_action(r#"{"type":"setTaskbarTarget","target":"primary"}"#),
             Some(SettingsAction::SetTaskbarTarget(TaskbarTarget::Primary))
         );
-        assert_eq!(parse_js_action(r#"{"type":"setTaskbarTarget","target":"bogus"}"#), None);
-        assert_eq!(parse_js_action(r#"{"type":"setCompactTaskbar","mode":"always"}"#),
-            Some(SettingsAction::SetCompactTaskbar(CompactTaskbarMode::Always))
+        assert_eq!(
+            parse_settings_action(r#"{"type":"setTaskbarTarget","target":"bogus"}"#),
+            None
         );
         assert_eq!(
-            parse_js_action(r#"{"type":"setCompactTaskbar","mode":"never"}"#),
+            parse_settings_action(r#"{"type":"setCompactTaskbar","mode":"always"}"#),
+            Some(SettingsAction::SetCompactTaskbar(
+                CompactTaskbarMode::Always
+            ))
+        );
+        assert_eq!(
+            parse_settings_action(r#"{"type":"setCompactTaskbar","mode":"never"}"#),
             Some(SettingsAction::SetCompactTaskbar(CompactTaskbarMode::Never))
         );
         assert_eq!(
-            parse_js_action(r#"{"type":"setCompactTaskbar","mode":"auto"}"#),
+            parse_settings_action(r#"{"type":"setCompactTaskbar","mode":"auto"}"#),
             Some(SettingsAction::SetCompactTaskbar(CompactTaskbarMode::Auto))
         );
-        assert_eq!(parse_js_action(r#"{"type":"setCompactTaskbar","mode":"bogus"}"#), None);
         assert_eq!(
-            parse_js_action(r#"{"type":"toggleCompactSingleLine"}"#),
+            parse_settings_action(r#"{"type":"setCompactTaskbar","mode":"bogus"}"#),
+            None
+        );
+        assert_eq!(
+            parse_settings_action(r#"{"type":"toggleCompactSingleLine"}"#),
             Some(SettingsAction::ToggleCompactSingleLine)
         );
         assert_eq!(
-            parse_js_action(r#"{"type":"toggleHideFullscreen"}"#),
+            parse_settings_action(r#"{"type":"toggleHideFullscreen"}"#),
             Some(SettingsAction::ToggleHideFullscreen)
         );
         assert_eq!(
-            parse_js_action(r#"{"type":"toggleShowCover"}"#),
+            parse_settings_action(r#"{"type":"toggleShowCover"}"#),
             Some(SettingsAction::ToggleShowCover)
         );
         assert_eq!(
-            parse_js_action(r#"{"type":"setBackgroundOpacity","value":0}"#),
+            parse_settings_action(r#"{"type":"setBackgroundOpacity","value":0}"#),
             Some(SettingsAction::SetBackgroundOpacity(0))
         );
         assert_eq!(
-            parse_js_action(r#"{"type":"setBackgroundOpacity","value":55}"#),
+            parse_settings_action(r#"{"type":"setBackgroundOpacity","value":55}"#),
             Some(SettingsAction::SetBackgroundOpacity(55))
         );
         assert_eq!(
-            parse_js_action(r#"{"type":"setBackgroundOpacity","value":100}"#),
+            parse_settings_action(r#"{"type":"setBackgroundOpacity","value":100}"#),
             Some(SettingsAction::SetBackgroundOpacity(100))
         );
-        assert_eq!(parse_js_action(r#"{"type":"setBackgroundOpacity","value":-1}"#), None);
-        assert_eq!(parse_js_action(r#"{"type":"setBackgroundOpacity","value":101}"#), None);
-        assert_eq!(parse_js_action(r#"{"type":"setBackgroundOpacity"}"#), None);
         assert_eq!(
-            parse_js_action(r#"{"type":"setAccentSource","source":"cover"}"#),
+            parse_settings_action(r#"{"type":"setBackgroundOpacity","value":-1}"#),
+            None
+        );
+        assert_eq!(
+            parse_settings_action(r#"{"type":"setBackgroundOpacity","value":101}"#),
+            None
+        );
+        assert_eq!(
+            parse_settings_action(r#"{"type":"setBackgroundOpacity"}"#),
+            None
+        );
+        assert_eq!(
+            parse_settings_action(r#"{"type":"setAccentSource","source":"cover"}"#),
             Some(SettingsAction::SetAccentSource(AccentSource::Cover))
         );
         assert_eq!(
-            parse_js_action(r#"{"type":"setAccentSource","source":"windows"}"#),
+            parse_settings_action(r#"{"type":"setAccentSource","source":"windows"}"#),
             Some(SettingsAction::SetAccentSource(AccentSource::Windows))
         );
         assert_eq!(
-            parse_js_action(r#"{"type":"setAccentSource","source":"custom"}"#),
+            parse_settings_action(r#"{"type":"setAccentSource","source":"custom"}"#),
             Some(SettingsAction::SetAccentSource(AccentSource::Custom))
         );
-        assert_eq!(parse_js_action(r#"{"type":"setAccentSource","source":"bogus"}"#), None);
         assert_eq!(
-            parse_js_action(r##"{"type":"setAccentColor","color":"#14B8A6"}"##),
+            parse_settings_action(r#"{"type":"setAccentSource","source":"bogus"}"#),
+            None
+        );
+        assert_eq!(
+            parse_settings_action(r##"{"type":"setAccentColor","color":"#14B8A6"}"##),
             Some(SettingsAction::SetAccentColor(0x00A6_B814))
         );
-        assert_eq!(parse_js_action(r#"{"type":"setAccentColor","color":"invalid"}"#), None);
         assert_eq!(
-            parse_js_action(r#"{"type":"resetSettings"}"#),
+            parse_settings_action(r#"{"type":"setAccentColor","color":"invalid"}"#),
+            None
+        );
+        assert_eq!(
+            parse_settings_action(r#"{"type":"resetSettings"}"#),
             Some(SettingsAction::ResetSettings)
         );
         assert_eq!(
-            parse_js_action(r#"{"type":"setLanguage","language":"tr"}"#),
+            parse_settings_action(r#"{"type":"setLanguage","language":"tr"}"#),
             Some(SettingsAction::SetLanguage(AppLanguage::Tr))
         );
         assert_eq!(
-            parse_js_action(r#"{"type":"setFilterMode","mode":"blacklist"}"#),
+            parse_settings_action(r#"{"type":"setFilterMode","mode":"blacklist"}"#),
             Some(SettingsAction::SetFilterMode(FilterMode::Blacklist))
         );
         assert_eq!(
-            parse_js_action(r#"{"type":"addCustomApp","text":"Spotify.exe"}"#),
+            parse_settings_action(r#"{"type":"addCustomApp","text":"Spotify.exe"}"#),
             Some(SettingsAction::AddCustomApp("Spotify.exe".into()))
         );
         assert_eq!(
-            parse_js_action(r#"{"type":"removeFilterApp","token":"chrome"}"#),
+            parse_settings_action(r#"{"type":"removeFilterApp","token":"chrome"}"#),
             Some(SettingsAction::RemoveFilterApp("chrome".into()))
         );
-        assert_eq!(parse_js_action(r#"{"type":"addCustomApp","text":"   "}"#), None);
-        assert_eq!(parse_js_action(r#"{"type":"drag"}"#), None);
-        assert_eq!(parse_js_action(r#"{"type":"unknown"}"#), None);
-        assert_eq!(parse_js_action("not json"), None);
+        assert_eq!(
+            parse_settings_action(r#"{"type":"addCustomApp","text":"   "}"#),
+            None
+        );
+        assert_eq!(parse_settings_action(r#"{"type":"drag"}"#), None);
+        assert_eq!(parse_settings_action(r#"{"type":"unknown"}"#), None);
+        assert_eq!(parse_settings_action("not json"), None);
     }
 }
