@@ -14,9 +14,9 @@ A lightweight Windows 11 taskbar media player with live synced lyrics.
 
 <br />
 
-<img src="docs/settings-appearance.png" alt="Nuggetly Settings — Appearance page with live preview" width="780" />
+<img src="docs/flyout-preview.png" alt="Nuggetly taskbar widget and pop-up player with synced lyrics" width="388" />
 
-<sub>Appearance settings with a real-time **Live Preview** of the taskbar widget</sub>
+<sub>**Taskbar widget** with live synced lyrics — click it to open the **pop-up player**</sub>
 
 </div>
 
@@ -38,9 +38,9 @@ A lightweight Windows 11 taskbar media player with live synced lyrics.
 ## Screenshots
 
 <div align="center">
-  <img src="docs/flyout-preview.png" alt="Pop-up player with synced lyrics, seek bar, and playback controls" width="388" />
+  <img src="docs/settings-appearance.png" alt="Nuggetly Settings — Appearance page with live preview" width="780" />
   <br />
-  <sub>Pop-up player with synced lyrics, seek bar, playback controls, and the taskbar widget</sub>
+  <sub>Settings → Appearance with a real-time **Live Preview** of the taskbar widget</sub>
 </div>
 
 <br />
