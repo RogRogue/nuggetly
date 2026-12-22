@@ -1635,10 +1635,10 @@ fn main() {
                 version: "1.1.0".into(),
                 tag_name: "v1.1.0".into(),
                 download_url:
-                    "https://github.com/RogRogue/nuggety/releases/download/v1.1.0/nuggety.exe"
+                    "https://github.com/raizelkisuke/nuggety/releases/download/v1.1.0/nuggety.exe"
                         .into(),
                 asset_size: 925_000,
-                html_url: "https://github.com/RogRogue/nuggety/releases/tag/v1.1.0".into(),
+                html_url: "https://github.com/raizelkisuke/nuggety/releases/tag/v1.1.0".into(),
             })
         } else if preview_mode {
             UpdateStatus::UpToDate

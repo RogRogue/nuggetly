@@ -22,7 +22,7 @@ use windows::Win32::Networking::WinHttp::{
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 const GITHUB_API_HOST: &str = "api.github.com";
-const GITHUB_LATEST_RELEASE_PATH: &str = "/repos/RogRogue/nuggety/releases/latest";
+const GITHUB_LATEST_RELEASE_PATH: &str = "/repos/raizelkisuke/nuggety/releases/latest";
 pub const UPDATE_CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
 const MIN_BINARY_SIZE: u64 = 100_000;
 const MAX_BINARY_SIZE: u64 = 250 * 1024 * 1024;
@@ -1130,14 +1130,14 @@ mod tests {
     fn url_splitting_and_trust() {
         assert!(split_https_url("http://github.com/a/b").is_none());
         let (h, p, path) = split_https_url(
-            "https://github.com/RogRogue/nuggety/releases/download/v1.1.0/nuggety.exe",
+            "https://github.com/raizelkisuke/nuggety/releases/download/v1.1.0/nuggety.exe",
         )
         .unwrap();
         assert_eq!(h, "github.com");
         assert_eq!(p, 443);
         assert_eq!(
             path,
-            "/RogRogue/nuggety/releases/download/v1.1.0/nuggety.exe"
+            "/raizelkisuke/nuggety/releases/download/v1.1.0/nuggety.exe"
         );
 
         assert!(is_trusted_download_host("github.com"));
@@ -1226,7 +1226,7 @@ mod tests {
         assert!(!is_velopack_updater(setup));
         assert_eq!(
             nupkg_filename_from_url(
-                "https://github.com/RogRogue/nuggety/releases/download/v1.4.0/Nuggety-1.4.0-full.nupkg",
+                "https://github.com/raizelkisuke/nuggety/releases/download/v1.4.0/Nuggety-1.4.0-full.nupkg",
                 "1.4.0"
             ),
             "Nuggety-1.4.0-full.nupkg"

@@ -5,11 +5,11 @@
 <br />
 <br />
 
-[![Windows 11](https://img.shields.io/badge/Windows-11%20(64--bit)-0078D4?style=flat-square&logo=windows11&logoColor=white)](https://github.com/RogRogue/nuggety/releases/latest)
-[![Release](https://img.shields.io/github/v/release/RogRogue/nuggety?style=flat-square&color=E12D4B)](https://github.com/RogRogue/nuggety/releases/latest)
-[![UI](https://img.shields.io/badge/UI-Rust%20%2B%20WPF--UI%20(Mica)-7A112B?style=flat-square)](https://github.com/RogRogue/nuggety/releases/latest)
+[![Windows 11](https://img.shields.io/badge/Windows-11%20(64--bit)-0078D4?style=flat-square&logo=windows11&logoColor=white)](https://github.com/raizelkisuke/nuggety/releases/latest)
+[![Release](https://img.shields.io/github/v/release/raizelkisuke/nuggety?style=flat-square&color=E12D4B)](https://github.com/raizelkisuke/nuggety/releases/latest)
+[![UI](https://img.shields.io/badge/UI-Rust%20%2B%20WPF--UI%20(Mica)-7A112B?style=flat-square)](https://github.com/raizelkisuke/nuggety/releases/latest)
 
-**[Download](https://github.com/RogRogue/nuggety/releases/latest)** · [Features](#features) · [Screenshots](#screenshots) · [Install](#install) · [FAQ](#faq)
+**[Download](https://github.com/raizelkisuke/nuggety/releases/latest)** · [Features](#features) · [Screenshots](#screenshots) · [Install](#install) · [FAQ](#faq)
 
 </div>
 
@@ -58,11 +58,11 @@
 Requires **Windows 11 (64-bit)** and Spotify or another media app supported by Windows.
 
 ### Installer (Recommended)
-1. Download **`Nuggety-win-Setup.exe`** from [Releases](https://github.com/RogRogue/nuggety/releases/latest) and run it.
+1. Download **`Nuggety-win-Setup.exe`** from [Releases](https://github.com/raizelkisuke/nuggety/releases/latest) and run it.
 2. Nuggety installs in a couple of seconds with no extra runtime downloads required and launches right away.
 
 ### Portable
-1. Download **`Nuggety-win-Portable.zip`** from [Releases](https://github.com/RogRogue/nuggety/releases/latest).
+1. Download **`Nuggety-win-Portable.zip`** from [Releases](https://github.com/raizelkisuke/nuggety/releases/latest).
 2. Extract it to a folder you won't clear out (like `Documents\Nuggety\`) and open `nuggety.exe`. No extra runtime installation needed.
 
 Click the tray icon anytime to open Settings, or right-click it for quick toggles and updates.

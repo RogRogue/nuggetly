@@ -7,8 +7,8 @@ namespace NuggetySettings.Pages;
 
 public partial class AboutPage : Page
 {
-    private const string RepoUrl = "https://github.com/RogRogue/nuggety";
-    private const string IssuesUrl = "https://github.com/RogRogue/nuggety/issues";
+    private const string RepoUrl = "https://github.com/raizelkisuke/nuggety";
+    private const string IssuesUrl = "https://github.com/raizelkisuke/nuggety/issues";
     private string _updateAction = "checkForUpdates";
 
     public AboutPage()
