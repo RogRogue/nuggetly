@@ -59,12 +59,11 @@ Requires **Windows 11 (64-bit)** and Spotify or another media app supported by W
 
 ### Installer (Recommended)
 1. Download **`Nuggety-win-Setup.exe`** from [Releases](https://github.com/RogRogue/nuggety/releases/latest) and run it.
-2. Nuggety installs in a couple of seconds, automatically sets up the `.NET 8 Desktop Runtime` if missing, and launches right away.
+2. Nuggety installs in a couple of seconds with no extra runtime downloads required and launches right away.
 
 ### Portable
 1. Download **`Nuggety-win-Portable.zip`** from [Releases](https://github.com/RogRogue/nuggety/releases/latest).
-2. Extract it to a folder you won't clear out (like `Documents\Nuggety\`) and open `nuggety.exe`.
-   *(Requires the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/8.0).)*
+2. Extract it to a folder you won't clear out (like `Documents\Nuggety\`) and open `nuggety.exe`. No extra runtime installation needed.
 
 Click the tray icon anytime to open Settings, or right-click it for quick toggles and updates.
 
