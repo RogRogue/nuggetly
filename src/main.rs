@@ -1541,6 +1541,8 @@ fn main() {
             return;
         }
         if !preview_mode {
+            updater::migrate_legacy_nuggetly_installation();
+            settings::migrate_legacy_nuggetly_settings();
             let bootstrapped = updater::run_velopack_bootstrap_if_needed(after_update, || {
                 if let Some(h) = mutex_handle.take() {
                     let _ = CloseHandle(h);

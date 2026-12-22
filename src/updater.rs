@@ -43,6 +43,16 @@ pub fn is_setup_installer(exe_path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Returns true when the pending restart executable is Velopack's `Update.exe`
+/// (which natively applies `.nupkg` updates with `--waitPid` and relaunches the app).
+pub fn is_velopack_updater(exe_path: &Path) -> bool {
+    exe_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|name| name.eq_ignore_ascii_case("update.exe"))
+        .unwrap_or(false)
+}
+
 /// Resolves the installed `nuggety.exe` path to relaunch after Setup completes.
 pub fn resolve_relaunch_exe() -> Option<PathBuf> {
     if let Ok(curr) = std::env::current_exe() {
@@ -80,6 +90,13 @@ pub fn build_setup_relaunch_raw_arg(
 /// Executes the post-update restart after the UI thread has dropped the tray icon,
 /// settings window, and single-instance mutex.
 pub fn launch_restart_command(exe_path: &Path, args: &[String]) {
+    if is_velopack_updater(exe_path) {
+        let mut cmd = std::process::Command::new(exe_path);
+        cmd.args(args)
+            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+        let _ = cmd.spawn();
+        return;
+    }
     if is_setup_installer(exe_path) {
         if let Some(relaunch_exe) = resolve_relaunch_exe() {
             let raw = build_setup_relaunch_raw_arg(exe_path, args, &relaunch_exe);
@@ -470,7 +487,13 @@ fn fetch_latest_release() -> (UpdateStatus, Option<u64>) {
         release
             .assets
             .iter()
-            .find(|a| a.name.eq_ignore_ascii_case("Nuggety-win-Setup.exe"))
+            .find(|a| a.name.to_ascii_lowercase().ends_with("-full.nupkg"))
+            .or_else(|| {
+                release
+                    .assets
+                    .iter()
+                    .find(|a| a.name.eq_ignore_ascii_case("Nuggety-win-Setup.exe"))
+            })
             .or_else(|| {
                 release
                     .assets
@@ -648,7 +671,8 @@ where
                 expected_size
             };
 
-            let is_zip = url.to_ascii_lowercase().ends_with(".zip");
+            let lower_url = url.to_ascii_lowercase();
+            let is_zip = lower_url.ends_with(".zip") || lower_url.ends_with(".nupkg");
             let expected_magic: &[u8; 2] = if is_zip { b"PK" } else { b"MZ" };
             let mut file = File::create(dest_path).map_err(|_| UpdateErrorKind::IoFailed)?;
             let mut buf = vec![0u8; 32 * 1024];
@@ -837,14 +861,69 @@ fn is_velopack_portable() -> bool {
         .unwrap_or(false)
 }
 
+fn velopack_root_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let root = exe.parent()?.parent()?.to_path_buf();
+    if root.join("Update.exe").exists() && !root.join(".portable").exists() {
+        Some(root)
+    } else {
+        None
+    }
+}
+
+fn velopack_update_exe() -> Option<PathBuf> {
+    velopack_root_dir().map(|root| root.join("Update.exe"))
+}
+
 fn is_velopack_installed() -> bool {
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
+    velopack_update_exe().is_some()
+}
+
+fn nupkg_filename_from_url(url: &str, version: &str) -> String {
+    url.rsplit('/')
+        .next()
+        .and_then(|seg| seg.split('?').next())
+        .filter(|name| !name.is_empty() && name.to_ascii_lowercase().ends_with(".nupkg"))
+        .map(|name| name.to_string())
+        .unwrap_or_else(|| format!("Nuggety-{version}-full.nupkg"))
+}
+
+fn kill_legacy_nuggetly_processes() {
+    let mut cmd = std::process::Command::new("taskkill.exe");
+    cmd.args(["/F", "/IM", "nuggetly.exe", "/IM", "nuggetly-settings.exe"])
+        .creation_flags(CREATE_NO_WINDOW);
+    let _ = cmd.status();
+}
+
+/// Cleans up a legacy `Nuggetly` installation when upgrading to `Nuggety`:
+/// stops any running `nuggetly.exe` / `nuggetly-settings.exe` processes and silently
+/// runs `%LOCALAPPDATA%\Nuggetly\Update.exe uninstall -s` so the user does not end up
+/// with both Nuggetly and Nuggety installed or running side by side.
+pub fn migrate_legacy_nuggetly_installation() {
+    let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") else {
+        return;
     };
-    exe.parent()
-        .and_then(|p| p.parent())
-        .map(|root| root.join("Update.exe").exists() && !root.join(".portable").exists())
-        .unwrap_or(false)
+    let legacy_root = PathBuf::from(local_app_data).join("Nuggetly");
+    if !legacy_root.exists() {
+        return;
+    }
+
+    kill_legacy_nuggetly_processes();
+
+    let legacy_updater = legacy_root.join("Update.exe");
+    if legacy_updater.exists() {
+        let mut cmd = std::process::Command::new(&legacy_updater);
+        cmd.args(["uninstall", "-s"])
+            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+        let _ = cmd.spawn();
+    }
+
+    // Legacy v1.3.3's post-setup cmd script may briefly attempt to relaunch nuggetly.exe;
+    // sweep once more after a short delay so no duplicate tray/taskbar widget survives.
+    thread::spawn(|| {
+        thread::sleep(Duration::from_millis(2500));
+        kill_legacy_nuggetly_processes();
+    });
 }
 
 fn has_sidecar_settings() -> bool {
@@ -925,7 +1004,14 @@ pub fn run_velopack_bootstrap_if_needed(
     on_before_spawn();
 
     let startup_was_enabled = settings::is_startup_enabled();
-    let Ok(mut child) = std::process::Command::new(&tmp_setup).spawn() else {
+    let already_installed = std::env::var_os("LOCALAPPDATA")
+        .map(|la| PathBuf::from(la).join("Nuggety").join("Update.exe").exists())
+        .unwrap_or(false);
+    let mut setup_cmd = std::process::Command::new(&tmp_setup);
+    if already_installed {
+        setup_cmd.arg("--silent");
+    }
+    let Ok(mut child) = setup_cmd.spawn() else {
         return false;
     };
 
@@ -1016,10 +1102,76 @@ impl UpdaterHandle {
                 manual: true,
             });
 
-            // Velopack Setup path: upgrades both nuggety.exe and nuggety-settings.exe.
+            // Velopack in-place .nupkg path: applies silently via Update.exe without triggering
+            // Setup.exe's "already installed / Repair" dialog.
             let lower_url = info.download_url.to_ascii_lowercase();
+            let is_nupkg = lower_url.ends_with(".nupkg");
             let is_setup = lower_url.ends_with("-setup.exe");
             let is_zip = lower_url.ends_with(".zip");
+            if is_nupkg {
+                if let Some(update_exe) = velopack_update_exe() {
+                    let pkg_name = nupkg_filename_from_url(&info.download_url, &ver);
+                    let pkg_path = velopack_root_dir()
+                        .map(|root| {
+                            let dir = root.join("packages");
+                            let _ = fs::create_dir_all(&dir);
+                            dir.join(&pkg_name)
+                        })
+                        .unwrap_or_else(|| std::env::temp_dir().join(&pkg_name));
+
+                    let dl_res = winhttp_download_to_file(
+                        &info.download_url,
+                        &pkg_path,
+                        info.asset_size,
+                        |pct| {
+                            handle.emit(AppEvent::UpdateStatusChanged {
+                                status: UpdateStatus::Downloading {
+                                    version: ver.clone(),
+                                    percent: pct,
+                                },
+                                last_check_unix: None,
+                                manual: true,
+                            });
+                        },
+                    );
+
+                    if let Err(err) = dl_res {
+                        let _ = fs::remove_file(&pkg_path);
+                        handle.busy.store(false, Ordering::SeqCst);
+                        handle.emit(AppEvent::UpdateStatusChanged {
+                            status: UpdateStatus::Error(err),
+                            last_check_unix: None,
+                            manual: true,
+                        });
+                        return;
+                    }
+
+                    handle.emit(AppEvent::UpdateStatusChanged {
+                        status: UpdateStatus::Installing {
+                            version: ver.clone(),
+                        },
+                        last_check_unix: None,
+                        manual: true,
+                    });
+
+                    handle.busy.store(false, Ordering::SeqCst);
+                    handle.emit(AppEvent::UpdateReadyToRestart {
+                        exe_path: update_exe,
+                        args: vec![
+                            "apply".into(),
+                            "-s".into(),
+                            "--waitPid".into(),
+                            std::process::id().to_string(),
+                            "-p".into(),
+                            pkg_path.to_string_lossy().into_owned(),
+                            "--".into(),
+                            "--after-update".into(),
+                        ],
+                    });
+                    return;
+                }
+            }
+
             if is_setup {
                 let tmp_path = std::env::temp_dir().join("Nuggety-Setup-update.exe");
                 let dl_res = winhttp_download_to_file(
@@ -1304,5 +1456,17 @@ mod tests {
         assert!(raw.contains(
             r#"start "" "C:\Users\Demo\AppData\Local\Nuggety\current\nuggety.exe" --after-update"#
         ));
+
+        assert!(is_velopack_updater(Path::new(
+            r"C:\Users\Demo\AppData\Local\Nuggety\Update.exe"
+        )));
+        assert!(!is_velopack_updater(setup));
+        assert_eq!(
+            nupkg_filename_from_url(
+                "https://github.com/RogRogue/nuggety/releases/download/v1.4.0/Nuggety-1.4.0-full.nupkg",
+                "1.4.0"
+            ),
+            "Nuggety-1.4.0-full.nupkg"
+        );
     }
 }
