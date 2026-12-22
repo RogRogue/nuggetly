@@ -1,22 +1,15 @@
 <div align="center">
 
-<img src="docs/icon.png" alt="Nuggety icon" width="88" height="88" />
+<img src="docs/readme-banner.png" alt="Nuggety — Lightweight Windows 11 taskbar media player with live synced lyrics" width="100%" />
 
-# Nuggety
-
-A lightweight Windows 11 taskbar media player with live synced lyrics.
+<br />
+<br />
 
 [![Windows 11](https://img.shields.io/badge/Windows-11%20(64--bit)-0078D4?style=flat-square&logo=windows11&logoColor=white)](https://github.com/RogRogue/nuggety/releases/latest)
 [![Release](https://img.shields.io/github/v/release/RogRogue/nuggety?style=flat-square&color=E12D4B)](https://github.com/RogRogue/nuggety/releases/latest)
 [![UI](https://img.shields.io/badge/UI-Rust%20%2B%20WPF--UI%20(Mica)-7A112B?style=flat-square)](https://github.com/RogRogue/nuggety/releases/latest)
 
 **[Download](https://github.com/RogRogue/nuggety/releases/latest)** · [Features](#features) · [Screenshots](#screenshots) · [Install](#install) · [FAQ](#faq)
-
-<br />
-
-<img src="docs/flyout-preview.png" alt="Nuggety taskbar widget and pop-up player with synced lyrics" width="388" />
-
-<sub>**Taskbar widget** with live synced lyrics — click it to open the **pop-up player**</sub>
 
 </div>
 
