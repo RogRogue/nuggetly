@@ -12,8 +12,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER,
-    WINHTTP_QUERY_STATUS_CODE,
+    WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
+    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
 };
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
@@ -48,6 +48,12 @@ impl LyricsHandle {
     pub fn cancel(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
     }
+}
+
+enum FetchOutcome {
+    Found(String),
+    NotFound,
+    TransientError,
 }
 
 #[derive(Deserialize)]
@@ -94,28 +100,46 @@ pub fn start_lyrics_service(notify_hwnd: HWND, event_tx: Sender<AppEvent>) -> Ly
                     }
                 }
 
-                let raw_lrc = fetch_exact(&req.title, &req.artist, &req.album, req.duration_ms)
-                    .or_else(|| {
+                let outcome = match fetch_exact(&req.title, &req.artist, &req.album, req.duration_ms) {
+                    FetchOutcome::Found(raw) => FetchOutcome::Found(raw),
+                    first_err => {
                         if req.generation != gen_worker.load(Ordering::SeqCst) {
-                            return None;
+                            continue;
                         }
-                        fetch_search_fallback(&req.title, &req.artist, req.duration_ms)
-                    });
+                        match fetch_search_fallback(&req.title, &req.artist, req.duration_ms) {
+                            FetchOutcome::Found(raw) => FetchOutcome::Found(raw),
+                            FetchOutcome::NotFound => match first_err {
+                                FetchOutcome::TransientError => FetchOutcome::TransientError,
+                                _ => FetchOutcome::NotFound,
+                            },
+                            FetchOutcome::TransientError => FetchOutcome::TransientError,
+                        }
+                    }
+                };
 
                 if req.generation != gen_worker.load(Ordering::SeqCst) {
                     continue;
                 }
 
-                match raw_lrc.and_then(|raw| parse_lrc(&raw).map(|p| (raw, p))) {
-                    Some((raw, parsed)) => {
-                        if let (Some(ref dir), Some(ref path)) = (&cache_dir, &cache_path) {
-                            let _ = fs::create_dir_all(dir);
-                            let _ = fs::write(path, raw);
+                match outcome {
+                    FetchOutcome::Found(raw) => {
+                        if let Some(parsed) = parse_lrc(&raw) {
+                            if let (Some(ref dir), Some(ref path)) = (&cache_dir, &cache_path) {
+                                let _ = fs::create_dir_all(dir);
+                                let _ = fs::write(path, raw);
+                            }
+                            send_lyrics(hwnd_bits, &event_tx, req.track_key, Some(Arc::new(parsed)));
+                        } else {
+                            not_found.insert(req.track_key.clone());
+                            send_lyrics(hwnd_bits, &event_tx, req.track_key, None);
                         }
-                        send_lyrics(hwnd_bits, &event_tx, req.track_key, Some(Arc::new(parsed)));
                     }
-                    None => {
+                    FetchOutcome::NotFound => {
                         not_found.insert(req.track_key.clone());
+                        send_lyrics(hwnd_bits, &event_tx, req.track_key, None);
+                    }
+                    FetchOutcome::TransientError => {
+                        // Do not poison `not_found` on network/timeout/5xx errors so later plays retry.
                         send_lyrics(hwnd_bits, &event_tx, req.track_key, None);
                     }
                 }
@@ -145,7 +169,7 @@ fn send_lyrics(
     }
 }
 
-fn fetch_exact(title: &str, artist: &str, album: &str, duration_ms: i64) -> Option<String> {
+fn fetch_exact(title: &str, artist: &str, album: &str, duration_ms: i64) -> FetchOutcome {
     let mut path = format!(
         "/api/get?artist_name={}&track_name={}",
         url_encode(artist),
@@ -159,12 +183,20 @@ fn fetch_exact(title: &str, artist: &str, album: &str, duration_ms: i64) -> Opti
         path.push_str(&format!("&duration={secs}"));
     }
 
-    let body = winhttp_get_https("lrclib.net", &path)?;
-    let entry: LrcLibEntry = serde_json::from_str(&body).ok()?;
-    entry.synced_lyrics.filter(|s| !s.trim().is_empty())
+    let body = match winhttp_get_https("lrclib.net", &path) {
+        FetchOutcome::Found(b) => b,
+        other => return other,
+    };
+    let Ok(entry) = serde_json::from_str::<LrcLibEntry>(&body) else {
+        return FetchOutcome::NotFound;
+    };
+    match entry.synced_lyrics.filter(|s| !s.trim().is_empty()) {
+        Some(lrc) => FetchOutcome::Found(lrc),
+        None => FetchOutcome::NotFound,
+    }
 }
 
-fn fetch_search_fallback(title: &str, artist: &str, duration_ms: i64) -> Option<String> {
+fn fetch_search_fallback(title: &str, artist: &str, duration_ms: i64) -> FetchOutcome {
     let clean = clean_title(title);
     let primary = primary_artist(artist);
     let path = format!(
@@ -173,8 +205,13 @@ fn fetch_search_fallback(title: &str, artist: &str, duration_ms: i64) -> Option<
         url_encode(&primary)
     );
 
-    let body = winhttp_get_https("lrclib.net", &path)?;
-    let entries: Vec<LrcLibEntry> = serde_json::from_str(&body).ok()?;
+    let body = match winhttp_get_https("lrclib.net", &path) {
+        FetchOutcome::Found(b) => b,
+        other => return other,
+    };
+    let Ok(entries) = serde_json::from_str::<Vec<LrcLibEntry>>(&body) else {
+        return FetchOutcome::NotFound;
+    };
     let target_sec = duration_ms as f64 / 1000.0;
 
     let mut best: Option<(f64, String)> = None;
@@ -193,12 +230,12 @@ fn fetch_search_fallback(title: &str, artist: &str, duration_ms: i64) -> Option<
     }
 
     match best {
-        Some((diff, lrc)) if target_sec < 5.0 || diff <= 8.0 => Some(lrc),
-        _ => None,
+        Some((diff, lrc)) if target_sec < 5.0 || diff <= 8.0 => FetchOutcome::Found(lrc),
+        _ => FetchOutcome::NotFound,
     }
 }
 
-fn winhttp_get_https(host: &str, path: &str) -> Option<String> {
+fn winhttp_get_https(host: &str, path: &str) -> FetchOutcome {
     unsafe {
         let ua = to_wide_null(concat!("Nuggetly/", env!("CARGO_PKG_VERSION")));
         let h_session = WinHttpOpen(
@@ -209,14 +246,15 @@ fn winhttp_get_https(host: &str, path: &str) -> Option<String> {
             0,
         );
         if h_session.is_null() {
-            return None;
+            return FetchOutcome::TransientError;
         }
+        let _ = WinHttpSetTimeouts(h_session, 5_000, 5_000, 8_000, 10_000);
 
         let host_w = to_wide_null(host);
         let h_connect = WinHttpConnect(h_session, PCWSTR(host_w.as_ptr()), 443, 0);
         if h_connect.is_null() {
             let _ = WinHttpCloseHandle(h_session);
-            return None;
+            return FetchOutcome::TransientError;
         }
 
         let verb_w = to_wide_null("GET");
@@ -233,7 +271,7 @@ fn winhttp_get_https(host: &str, path: &str) -> Option<String> {
         if h_request.is_null() {
             let _ = WinHttpCloseHandle(h_connect);
             let _ = WinHttpCloseHandle(h_session);
-            return None;
+            return FetchOutcome::TransientError;
         }
 
         let ok = WinHttpSendRequest(
@@ -247,8 +285,9 @@ fn winhttp_get_https(host: &str, path: &str) -> Option<String> {
         .is_ok()
             && WinHttpReceiveResponse(h_request, std::ptr::null_mut()).is_ok();
 
-        let mut result = None;
-        if ok {
+        let result = if !ok {
+            FetchOutcome::TransientError
+        } else {
             let mut status_code: u32 = 0;
             let mut status_size = std::mem::size_of::<u32>() as u32;
             let status_ok = WinHttpQueryHeaders(
@@ -261,11 +300,26 @@ fn winhttp_get_https(host: &str, path: &str) -> Option<String> {
             )
             .is_ok();
 
-            if status_ok && status_code == 200 {
+            if !status_ok {
+                FetchOutcome::TransientError
+            } else if status_code == 404 {
+                FetchOutcome::NotFound
+            } else if status_code != 200 {
+                FetchOutcome::TransientError
+            } else {
                 let mut bytes = Vec::with_capacity(4096);
+                let mut read_err = false;
                 loop {
                     let mut avail: u32 = 0;
-                    if WinHttpQueryDataAvailable(h_request, &mut avail).is_err() || avail == 0 {
+                    if WinHttpQueryDataAvailable(h_request, &mut avail).is_err() {
+                        read_err = true;
+                        break;
+                    }
+                    if avail == 0 {
+                        break;
+                    }
+                    if bytes.len().saturating_add(avail as usize) > 512 * 1024 {
+                        read_err = true;
                         break;
                     }
                     let start = bytes.len();
@@ -279,16 +333,24 @@ fn winhttp_get_https(host: &str, path: &str) -> Option<String> {
                     )
                     .is_err()
                     {
+                        read_err = true;
                         break;
                     }
                     bytes.truncate(start + read as usize);
-                    if bytes.len() > 512 * 1024 {
+                    if read == 0 {
                         break;
                     }
                 }
-                result = String::from_utf8(bytes).ok();
+                if read_err {
+                    FetchOutcome::TransientError
+                } else {
+                    match String::from_utf8(bytes) {
+                        Ok(s) => FetchOutcome::Found(s),
+                        Err(_) => FetchOutcome::TransientError,
+                    }
+                }
             }
-        }
+        };
 
         let _ = WinHttpCloseHandle(h_request);
         let _ = WinHttpCloseHandle(h_connect);

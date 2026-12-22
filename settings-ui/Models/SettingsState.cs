@@ -11,7 +11,7 @@ public sealed class SettingsState
     public bool IsLight { get; set; }
 
     [JsonPropertyName("version")]
-    public string Version { get; set; } = "1.2.0";
+    public string Version { get; set; } = string.Empty;
 
     [JsonPropertyName("showLyrics")]
     public bool ShowLyrics { get; set; } = true;
@@ -19,8 +19,38 @@ public sealed class SettingsState
     [JsonPropertyName("showControls")]
     public bool ShowControls { get; set; } = true;
 
+    [JsonPropertyName("showCover")]
+    public bool ShowCover { get; set; } = true;
+
+    [JsonPropertyName("backgroundOpacity")]
+    public int BackgroundOpacity { get; set; }
+
+    [JsonPropertyName("accentSource")]
+    public string AccentSource { get; set; } = "cover";
+
+    [JsonPropertyName("accentColor")]
+    public string AccentColor { get; set; } = "#0078D7";
+
     [JsonPropertyName("position")]
     public string Position { get; set; } = "left";
+
+    [JsonPropertyName("taskbarTarget")]
+    public string TaskbarTarget { get; set; } = "primary";
+
+    [JsonPropertyName("compactTaskbar")]
+    public string CompactTaskbar { get; set; } = "auto";
+
+    [JsonPropertyName("compactSingleLine")]
+    public bool CompactSingleLine { get; set; }
+
+    [JsonPropertyName("hideFullscreen")]
+    public bool HideFullscreen { get; set; } = true;
+
+    [JsonPropertyName("taskbarStatus")]
+    public TaskbarStatusState TaskbarStatus { get; set; } = new();
+
+    [JsonPropertyName("taskbarStatusText")]
+    public string TaskbarStatusText { get; set; } = string.Empty;
 
     [JsonPropertyName("language")]
     public string Language { get; set; } = "auto";
@@ -74,6 +104,21 @@ public sealed class AppItem
 
     [JsonPropertyName("label")]
     public string Label { get; set; } = string.Empty;
+}
+
+public sealed class TaskbarStatusState
+{
+    [JsonPropertyName("trayHeightDip")]
+    public int TrayHeightDip { get; set; }
+
+    [JsonPropertyName("smallDetected")]
+    public bool SmallDetected { get; set; }
+
+    [JsonPropertyName("compactActive")]
+    public bool CompactActive { get; set; }
+
+    [JsonPropertyName("widgetCount")]
+    public int WidgetCount { get; set; }
 }
 
 public sealed class UpdateState

@@ -3,6 +3,7 @@ use crate::state::{to_wide_null, AppEvent, WM_APP_UPDATE_CHANGED};
 use serde::Deserialize;
 use std::fs::{self, File};
 use std::io::Write;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -24,8 +25,9 @@ const GITHUB_API_HOST: &str = "api.github.com";
 const GITHUB_LATEST_RELEASE_PATH: &str = "/repos/RogRogue/nuggetly/releases/latest";
 pub const UPDATE_CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
 const MIN_BINARY_SIZE: u64 = 100_000;
-const MAX_BINARY_SIZE: u64 = 50 * 1024 * 1024;
+const MAX_BINARY_SIZE: u64 = 100 * 1024 * 1024;
 const MAX_JSON_SIZE: usize = 2 * 1024 * 1024;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdateInfo {
@@ -154,12 +156,14 @@ pub fn is_trusted_download_host(host: &str) -> bool {
     )
 }
 
-pub fn validate_downloaded_binary(
+pub fn validate_downloaded_artifact(
     header: &[u8],
     total_len: u64,
     expected_size: u64,
+    is_zip: bool,
 ) -> Result<(), UpdateErrorKind> {
-    if !header.starts_with(b"MZ") {
+    let magic = if is_zip { b"PK" } else { b"MZ" };
+    if !header.starts_with(magic) {
         return Err(UpdateErrorKind::InvalidBinary);
     }
     if !(MIN_BINARY_SIZE..=MAX_BINARY_SIZE).contains(&total_len) {
@@ -169,6 +173,15 @@ pub fn validate_downloaded_binary(
         return Err(UpdateErrorKind::InvalidBinary);
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub fn validate_downloaded_binary(
+    header: &[u8],
+    total_len: u64,
+    expected_size: u64,
+) -> Result<(), UpdateErrorKind> {
+    validate_downloaded_artifact(header, total_len, expected_size, false)
 }
 
 pub fn format_last_checked(last_unix: u64, now_unix: u64, is_tr: bool) -> String {
@@ -216,22 +229,29 @@ fn temp_exe_path(exe_path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-pub fn cleanup_old_binary(after_update: bool) {
-    let Ok(exe) = std::env::current_exe() else {
-        return;
-    };
-    let old = old_exe_path(&exe);
-    if !old.exists() {
+fn cleanup_one_old_file(path: &Path, attempts: usize) {
+    if !path.exists() {
         return;
     }
-    let attempts = if after_update { 15 } else { 1 };
     for i in 0..attempts {
-        if fs::remove_file(&old).is_ok() || !old.exists() {
+        if fs::remove_file(path).is_ok() || !path.exists() {
             break;
         }
         if i + 1 < attempts {
             thread::sleep(Duration::from_millis(100));
         }
+    }
+}
+
+pub fn cleanup_old_binary(after_update: bool) {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let attempts = if after_update { 15 } else { 1 };
+    cleanup_one_old_file(&old_exe_path(&exe), attempts);
+    if let Some(dir) = exe.parent() {
+        let settings_old = old_exe_path(&dir.join("nuggetly-settings.exe"));
+        cleanup_one_old_file(&settings_old, attempts);
     }
 }
 
@@ -378,6 +398,7 @@ fn fetch_latest_release() -> (UpdateStatus, Option<u64>) {
     }
 
     let is_velo = is_velopack_installed();
+    let is_portable = is_velopack_portable() || has_sidecar_settings();
     let asset = if is_velo {
         release
             .assets
@@ -388,6 +409,23 @@ fn fetch_latest_release() -> (UpdateStatus, Option<u64>) {
                     .assets
                     .iter()
                     .find(|a| a.name.to_ascii_lowercase().ends_with("-setup.exe"))
+            })
+            .or_else(|| {
+                release
+                    .assets
+                    .iter()
+                    .find(|a| a.name.eq_ignore_ascii_case("nuggetly.exe"))
+            })
+    } else if is_portable {
+        release
+            .assets
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case("Nuggetly-win-Portable.zip"))
+            .or_else(|| {
+                release
+                    .assets
+                    .iter()
+                    .find(|a| a.name.to_ascii_lowercase().ends_with("-portable.zip"))
             })
             .or_else(|| {
                 release
@@ -534,6 +572,8 @@ where
                 expected_size
             };
 
+            let is_zip = url.to_ascii_lowercase().ends_with(".zip");
+            let expected_magic: &[u8; 2] = if is_zip { b"PK" } else { b"MZ" };
             let mut file = File::create(dest_path).map_err(|_| UpdateErrorKind::IoFailed)?;
             let mut buf = vec![0u8; 32 * 1024];
             let mut header = [0u8; 2];
@@ -565,7 +605,7 @@ where
                     let take = (2 - header_len).min(chunk.len());
                     header[header_len..header_len + take].copy_from_slice(&chunk[..take]);
                     header_len += take;
-                    if header_len == 2 && &header != b"MZ" {
+                    if header_len == 2 && &header != expected_magic {
                         return Err(UpdateErrorKind::InvalidBinary);
                     }
                 }
@@ -590,7 +630,7 @@ where
             file.flush().map_err(|_| UpdateErrorKind::IoFailed)?;
             drop(file);
 
-            validate_downloaded_binary(&header[..header_len], total_written, expected_size)?;
+            validate_downloaded_artifact(&header[..header_len], total_written, expected_size, is_zip)?;
             on_progress(100);
             Ok(())
         })();
@@ -606,26 +646,115 @@ where
     }
 }
 
-fn install_downloaded_binary(new_path: &Path) -> Result<PathBuf, UpdateErrorKind> {
-    let exe_path = std::env::current_exe().map_err(|_| UpdateErrorKind::IoFailed)?;
-    let old_path = old_exe_path(&exe_path);
-
+fn replace_file_atomic(target_path: &Path, staged_new: &Path) -> Result<(), UpdateErrorKind> {
+    let old_path = old_exe_path(target_path);
     if old_path.exists() {
         let _ = fs::remove_file(&old_path);
     }
+    if target_path.exists() {
+        fs::rename(target_path, &old_path).map_err(|_| {
+            let _ = fs::remove_file(staged_new);
+            UpdateErrorKind::IoFailed
+        })?;
+    }
+    if fs::rename(staged_new, target_path).is_err() {
+        if old_path.exists() {
+            let _ = fs::rename(&old_path, target_path);
+        }
+        let _ = fs::remove_file(staged_new);
+        return Err(UpdateErrorKind::IoFailed);
+    }
+    Ok(())
+}
 
-    fs::rename(&exe_path, &old_path).map_err(|_| {
-        let _ = fs::remove_file(new_path);
-        UpdateErrorKind::IoFailed
-    })?;
+fn install_downloaded_binary(new_path: &Path) -> Result<PathBuf, UpdateErrorKind> {
+    let exe_path = std::env::current_exe().map_err(|_| UpdateErrorKind::IoFailed)?;
+    replace_file_atomic(&exe_path, new_path)?;
+    Ok(exe_path)
+}
 
-    if fs::rename(new_path, &exe_path).is_err() {
-        let _ = fs::rename(&old_path, &exe_path);
-        let _ = fs::remove_file(new_path);
+fn install_portable_zip(zip_path: &Path) -> Result<PathBuf, UpdateErrorKind> {
+    let exe_path = std::env::current_exe().map_err(|_| UpdateErrorKind::IoFailed)?;
+    let exe_dir = exe_path.parent().ok_or(UpdateErrorKind::IoFailed)?;
+
+    let extract_dir = std::env::temp_dir().join(format!(
+        "nuggetly-portable-update-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&extract_dir);
+    fs::create_dir_all(&extract_dir).map_err(|_| UpdateErrorKind::IoFailed)?;
+
+    let tar_status = std::process::Command::new("tar.exe")
+        .arg("-xf")
+        .arg(zip_path)
+        .arg("-C")
+        .arg(&extract_dir)
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+
+    let _ = fs::remove_file(zip_path);
+
+    let ok = tar_status.map(|s| s.success()).unwrap_or(false);
+    if !ok {
+        let _ = fs::remove_dir_all(&extract_dir);
+        return Err(UpdateErrorKind::InvalidBinary);
+    }
+
+    let extracted_exe = [
+        extract_dir.join("current").join("nuggetly.exe"),
+        extract_dir.join("nuggetly.exe"),
+    ]
+    .into_iter()
+    .find(|p| p.exists());
+
+    let Some(src_exe) = extracted_exe else {
+        let _ = fs::remove_dir_all(&extract_dir);
+        return Err(UpdateErrorKind::InvalidBinary);
+    };
+
+    let extracted_settings = [
+        extract_dir.join("current").join("nuggetly-settings.exe"),
+        extract_dir.join("nuggetly-settings.exe"),
+    ]
+    .into_iter()
+    .find(|p| p.exists());
+
+    // Update sidecar nuggetly-settings.exe first (same-volume stage -> atomic rename).
+    if let Some(src_settings) = extracted_settings {
+        let target_settings = exe_dir.join("nuggetly-settings.exe");
+        let staged_settings = temp_exe_path(&target_settings);
+        if fs::copy(&src_settings, &staged_settings).is_err() {
+            let _ = fs::remove_file(&staged_settings);
+            let _ = fs::remove_dir_all(&extract_dir);
+            return Err(UpdateErrorKind::IoFailed);
+        }
+        if let Err(err) = replace_file_atomic(&target_settings, &staged_settings) {
+            let _ = fs::remove_dir_all(&extract_dir);
+            return Err(err);
+        }
+    }
+
+    // Update nuggetly.exe via same-volume stage -> atomic rename.
+    let staged_exe = temp_exe_path(&exe_path);
+    if fs::copy(&src_exe, &staged_exe).is_err() {
+        let _ = fs::remove_file(&staged_exe);
+        let _ = fs::remove_dir_all(&extract_dir);
         return Err(UpdateErrorKind::IoFailed);
     }
 
+    let _ = fs::remove_dir_all(&extract_dir);
+    replace_file_atomic(&exe_path, &staged_exe)?;
     Ok(exe_path)
+}
+
+fn is_velopack_portable() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    exe.parent()
+        .and_then(|p| p.parent())
+        .map(|root| root.join(".portable").exists())
+        .unwrap_or(false)
 }
 
 fn is_velopack_installed() -> bool {
@@ -634,25 +763,28 @@ fn is_velopack_installed() -> bool {
     };
     exe.parent()
         .and_then(|p| p.parent())
-        .map(|root| root.join("Update.exe").exists())
+        .map(|root| root.join("Update.exe").exists() && !root.join(".portable").exists())
+        .unwrap_or(false)
+}
+
+fn has_sidecar_settings() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    exe.parent()
+        .map(|dir| dir.join("nuggetly-settings.exe").exists())
         .unwrap_or(false)
 }
 
 /// Seamless bridge for v1.1.0 / v1.2.0 single-exe users (or anyone who runs standalone `nuggetly.exe`
 /// without `nuggetly-settings.exe`): downloads and launches `Nuggetly-win-Setup.exe` so they migrate
 /// to the full Velopack installation while keeping all existing registry settings.
-pub fn run_velopack_bootstrap_if_needed(after_update: bool) -> bool {
-    if is_velopack_installed() {
+pub fn run_velopack_bootstrap_if_needed(
+    after_update: bool,
+    on_before_spawn: impl FnOnce(),
+) -> bool {
+    if is_velopack_installed() || is_velopack_portable() || has_sidecar_settings() {
         return false;
-    }
-
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
-    if let Some(dir) = exe.parent() {
-        if dir.join("nuggetly-settings.exe").exists() {
-            return false;
-        }
     }
 
     // Preserve local `cargo run` / `target/release` developer runs unless explicitly migrating via `--after-update`.
@@ -710,17 +842,29 @@ pub fn run_velopack_bootstrap_if_needed(after_update: bool) -> bool {
         return false;
     }
 
-    if settings::is_startup_enabled() {
-        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
-            let new_exe = PathBuf::from(local_app_data)
-                .join("Nuggetly")
-                .join("current")
-                .join("nuggetly.exe");
-            settings::set_startup_path(&new_exe);
+    on_before_spawn();
+
+    let startup_was_enabled = settings::is_startup_enabled();
+    let Ok(mut child) = std::process::Command::new(&tmp_setup).spawn() else {
+        return false;
+    };
+
+    if startup_was_enabled {
+        // Only update the Run key after Setup completes and the new binary exists.
+        if child.wait().map(|s| s.success()).unwrap_or(false) {
+            if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+                let new_exe = PathBuf::from(local_app_data)
+                    .join("Nuggetly")
+                    .join("current")
+                    .join("nuggetly.exe");
+                if new_exe.exists() {
+                    settings::set_startup_path(&new_exe);
+                }
+            }
         }
     }
 
-    std::process::Command::new(&tmp_setup).spawn().is_ok()
+    true
 }
 
 #[derive(Clone)]
@@ -793,7 +937,9 @@ impl UpdaterHandle {
             });
 
             // Velopack Setup path: upgrades both nuggetly.exe and nuggetly-settings.exe.
-            let is_setup = info.download_url.to_ascii_lowercase().ends_with("-setup.exe");
+            let lower_url = info.download_url.to_ascii_lowercase();
+            let is_setup = lower_url.ends_with("-setup.exe");
+            let is_zip = lower_url.ends_with(".zip");
             if is_setup {
                 let tmp_path = std::env::temp_dir().join("Nuggetly-Setup-update.exe");
                 let dl_res =
@@ -826,19 +972,64 @@ impl UpdaterHandle {
                     manual: true,
                 });
 
-                let spawn_res = std::process::Command::new(&tmp_path).arg("--silent").spawn();
+                // Hand off to the UI thread so tray icon, settings child process, and single-instance
+                // mutex are cleanly dropped before Setup runs.
                 handle.busy.store(false, Ordering::SeqCst);
-                if spawn_res.is_ok() {
-                    unsafe {
-                        windows::Win32::UI::WindowsAndMessaging::PostQuitMessage(0);
-                    }
-                    std::process::exit(0);
-                } else {
+                handle.emit(AppEvent::UpdateReadyToRestart {
+                    exe_path: tmp_path,
+                    args: vec!["--silent".into()],
+                });
+                return;
+            }
+
+            if is_zip {
+                let tmp_zip = std::env::temp_dir().join("Nuggetly-Portable-update.zip");
+                let dl_res =
+                    winhttp_download_to_file(&info.download_url, &tmp_zip, info.asset_size, |pct| {
+                        handle.emit(AppEvent::UpdateStatusChanged {
+                            status: UpdateStatus::Downloading {
+                                version: ver.clone(),
+                                percent: pct,
+                            },
+                            last_check_unix: None,
+                            manual: true,
+                        });
+                    });
+
+                if let Err(err) = dl_res {
+                    handle.busy.store(false, Ordering::SeqCst);
                     handle.emit(AppEvent::UpdateStatusChanged {
-                        status: UpdateStatus::Error(UpdateErrorKind::IoFailed),
+                        status: UpdateStatus::Error(err),
                         last_check_unix: None,
                         manual: true,
                     });
+                    return;
+                }
+
+                handle.emit(AppEvent::UpdateStatusChanged {
+                    status: UpdateStatus::Installing {
+                        version: ver.clone(),
+                    },
+                    last_check_unix: None,
+                    manual: true,
+                });
+
+                match install_portable_zip(&tmp_zip) {
+                    Ok(new_exe) => {
+                        handle.busy.store(false, Ordering::SeqCst);
+                        handle.emit(AppEvent::UpdateReadyToRestart {
+                            exe_path: new_exe,
+                            args: vec!["--after-update".into()],
+                        });
+                    }
+                    Err(err) => {
+                        handle.busy.store(false, Ordering::SeqCst);
+                        handle.emit(AppEvent::UpdateStatusChanged {
+                            status: UpdateStatus::Error(err),
+                            last_check_unix: None,
+                            manual: true,
+                        });
+                    }
                 }
                 return;
             }
@@ -887,7 +1078,10 @@ impl UpdaterHandle {
             match install_downloaded_binary(&tmp_path) {
                 Ok(new_exe) => {
                     handle.busy.store(false, Ordering::SeqCst);
-                    handle.emit(AppEvent::UpdateReadyToRestart { exe_path: new_exe });
+                    handle.emit(AppEvent::UpdateReadyToRestart {
+                        exe_path: new_exe,
+                        args: vec!["--after-update".into()],
+                    });
                 }
                 Err(err) => {
                     handle.busy.store(false, Ordering::SeqCst);
@@ -970,6 +1164,11 @@ mod tests {
         );
         assert_eq!(
             validate_downloaded_binary(b"MZ", 900_000, 900_001),
+            Err(UpdateErrorKind::InvalidBinary)
+        );
+        assert!(validate_downloaded_artifact(b"PK", 900_000, 900_000, true).is_ok());
+        assert_eq!(
+            validate_downloaded_artifact(b"MZ", 900_000, 900_000, true),
             Err(UpdateErrorKind::InvalidBinary)
         );
     }

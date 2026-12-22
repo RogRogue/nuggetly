@@ -5,8 +5,7 @@
     xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
     Title="About">
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel MaxWidth="920" Margin="24,18,28,28">
+    <StackPanel MaxWidth="920" Margin="24,18,28,28">
             <TextBlock
                 x:Name="PageTitle"
                 Text="About"
@@ -23,7 +22,7 @@
                             <TextBlock Text="Nuggetly" FontSize="22" FontWeight="SemiBold" />
                             <TextBlock
                                 x:Name="VersionBadge"
-                                Text="v1.2.0"
+                                Text=""
                                 FontSize="13"
                                 Opacity="0.6"
                                 Margin="8,0,0,2"
@@ -104,6 +103,5 @@
                 FontSize="12"
                 Opacity="0.48"
                 Margin="2,4,0,0" />
-        </StackPanel>
-    </ScrollViewer>
+    </StackPanel>
 </Page>

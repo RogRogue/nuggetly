@@ -12,8 +12,10 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_BRUSH_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NONE,
     D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
     D2D1_GAMMA_2_2, D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS,
-    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_RENDER_TARGET_PROPERTIES,
     D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
+    D2D1_ELLIPSE,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
@@ -24,8 +26,9 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetSysColor, ReleaseDC,
     SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
+    COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWFRAME, COLOR_WINDOWTEXT,
     DIB_RGB_COLORS, HBITMAP, HDC,
 };
 use windows::Win32::Graphics::Imaging::{
@@ -48,6 +51,136 @@ impl Rgba {
             b: self.2,
             a: self.3,
         }
+    }
+}
+
+/// System palette used when Windows high-contrast mode is active.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct SystemColors {
+    pub window: (f32, f32, f32),
+    pub window_text: (f32, f32, f32),
+    pub highlight: (f32, f32, f32),
+    pub highlight_text: (f32, f32, f32),
+    pub window_frame: (f32, f32, f32),
+}
+
+impl SystemColors {
+    pub fn load() -> Self {
+        unsafe {
+            Self {
+                window: colorref_to_rgb(GetSysColor(COLOR_WINDOW)),
+                window_text: colorref_to_rgb(GetSysColor(COLOR_WINDOWTEXT)),
+                highlight: colorref_to_rgb(GetSysColor(COLOR_HIGHLIGHT)),
+                highlight_text: colorref_to_rgb(GetSysColor(COLOR_HIGHLIGHTTEXT)),
+                window_frame: colorref_to_rgb(GetSysColor(COLOR_WINDOWFRAME)),
+            }
+        }
+    }
+}
+
+/// COLORREF is 0x00BBGGRR: red is the low byte.
+pub fn colorref_to_rgb(color: u32) -> (f32, f32, f32) {
+    let r = (color & 0xFF) as f32 / 255.0;
+    let g = ((color >> 8) & 0xFF) as f32 / 255.0;
+    let b = ((color >> 16) & 0xFF) as f32 / 255.0;
+    (r, g, b)
+}
+
+/// Pure, testable color resolution for taskbar widget and flyout rendering.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UiPalette {
+    pub high_contrast: bool,
+    pub ink: f32,
+    /// Effective accent; always None in high contrast (system palette is used instead).
+    pub accent: Option<(f32, f32, f32)>,
+    pub text_rgb: (f32, f32, f32),
+    pub bg_rgb: (f32, f32, f32),
+    pub border_rgb: (f32, f32, f32),
+    pub highlight_rgb: (f32, f32, f32),
+    pub highlight_text_rgb: (f32, f32, f32),
+}
+
+impl UiPalette {
+    pub fn resolve(
+        high_contrast: bool,
+        is_light: bool,
+        accent_rgb: Option<(f32, f32, f32)>,
+        sys: SystemColors,
+    ) -> Self {
+        if high_contrast {
+            return Self {
+                high_contrast: true,
+                ink: 1.0,
+                accent: None,
+                text_rgb: sys.window_text,
+                bg_rgb: sys.window,
+                border_rgb: sys.window_frame,
+                highlight_rgb: sys.highlight,
+                highlight_text_rgb: sys.highlight_text,
+            };
+        }
+        let ink = if is_light { 0.08 } else { 1.0 };
+        let panel_bg = if is_light {
+            (246.0 / 255.0, 246.0 / 255.0, 246.0 / 255.0)
+        } else {
+            (22.0 / 255.0, 22.0 / 255.0, 22.0 / 255.0)
+        };
+        Self {
+            high_contrast: false,
+            ink,
+            accent: accent_rgb,
+            text_rgb: (ink, ink, ink),
+            bg_rgb: panel_bg,
+            border_rgb: (ink, ink, ink),
+            highlight_rgb: accent_rgb.unwrap_or((ink, ink, ink)),
+            highlight_text_rgb: (ink, ink, ink),
+        }
+    }
+
+    pub fn text(&self, normal_alpha: f32) -> Rgba {
+        if self.high_contrast {
+            Rgba(self.text_rgb.0, self.text_rgb.1, self.text_rgb.2, 1.0)
+        } else {
+            Rgba(self.text_rgb.0, self.text_rgb.1, self.text_rgb.2, normal_alpha)
+        }
+    }
+
+    pub fn accent(&self, normal_alpha: f32) -> Rgba {
+        if self.high_contrast {
+            Rgba(self.highlight_rgb.0, self.highlight_rgb.1, self.highlight_rgb.2, 1.0)
+        } else if let Some((r, g, b)) = self.accent {
+            Rgba(r, g, b, normal_alpha)
+        } else {
+            Rgba(self.ink, self.ink, self.ink, normal_alpha)
+        }
+    }
+
+    pub fn opaque_bg(&self) -> Rgba {
+        Rgba(self.bg_rgb.0, self.bg_rgb.1, self.bg_rgb.2, 1.0)
+    }
+
+    pub fn panel_bg(&self, normal: Rgba) -> Rgba {
+        if self.high_contrast {
+            self.opaque_bg()
+        } else {
+            normal
+        }
+    }
+
+    pub fn border(&self, normal_alpha: f32) -> Rgba {
+        if self.high_contrast {
+            Rgba(self.border_rgb.0, self.border_rgb.1, self.border_rgb.2, 1.0)
+        } else {
+            Rgba(self.ink, self.ink, self.ink, normal_alpha)
+        }
+    }
+
+    pub fn highlight(&self) -> Rgba {
+        Rgba(self.highlight_rgb.0, self.highlight_rgb.1, self.highlight_rgb.2, 1.0)
+    }
+
+    pub fn highlight_text(&self) -> Rgba {
+        Rgba(self.highlight_text_rgb.0, self.highlight_text_rgb.1, self.highlight_text_rgb.2, 1.0)
     }
 }
 
@@ -89,6 +222,12 @@ pub struct RenderContext {
     pub fmt_tb_icon: IDWriteTextFormat,
     pub fmt_tb_note: IDWriteTextFormat,
 
+    pub fmt_tb_title_sm: IDWriteTextFormat,
+    pub fmt_tb_artist_sm: IDWriteTextFormat,
+    pub fmt_tb_lyric_sm: IDWriteTextFormat,
+    pub fmt_tb_icon_sm: IDWriteTextFormat,
+    pub fmt_tb_note_sm: IDWriteTextFormat,
+
     pub fmt_fl_title: IDWriteTextFormat,
     pub fmt_fl_artist: IDWriteTextFormat,
     pub fmt_fl_album: IDWriteTextFormat,
@@ -120,6 +259,13 @@ impl RenderContext {
             let fmt_tb_icon = make_text_format(&dwrite_factory, icon_font, 11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?;
             let fmt_tb_note = make_text_format(&dwrite_factory, icon_font, 14.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?;
 
+            // Small-taskbar compact variants: slightly smaller so two rows fit a 28-32 dip strip
+            let fmt_tb_title_sm = make_text_format(&dwrite_factory, ui_font, 10.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+            let fmt_tb_artist_sm = make_text_format(&dwrite_factory, ui_font, 9.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+            let fmt_tb_lyric_sm = make_text_format(&dwrite_factory, ui_font, 9.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+            let fmt_tb_icon_sm = make_text_format(&dwrite_factory, icon_font, 9.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            let fmt_tb_note_sm = make_text_format(&dwrite_factory, icon_font, 11.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?;
+
             let fmt_fl_title = make_text_format(&dwrite_factory, ui_font, 14.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING)?;
             let fmt_fl_artist = make_text_format(&dwrite_factory, ui_font, 12.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?;
             let fmt_fl_album = make_text_format(&dwrite_factory, ui_font, 11.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?;
@@ -148,6 +294,11 @@ impl RenderContext {
                 fmt_tb_lyric,
                 fmt_tb_icon,
                 fmt_tb_note,
+                fmt_tb_title_sm,
+                fmt_tb_artist_sm,
+                fmt_tb_lyric_sm,
+                fmt_tb_icon_sm,
+                fmt_tb_note_sm,
                 fmt_fl_title,
                 fmt_fl_artist,
                 fmt_fl_album,
@@ -414,9 +565,165 @@ impl LayeredSurface {
     }
 }
 
-pub struct TaskbarDrawParams<'a> {
+/// Layout metrics for the taskbar widget in standard and small-taskbar compact modes.
+#[derive(Clone, Copy, Debug)]
+pub struct TaskbarMetrics {
     pub width_dip: f32,
     pub height_dip: f32,
+    pub compact: bool,
+    pub single_line: bool,
+    pub show_cover: bool,
+}
+
+impl TaskbarMetrics {
+    pub fn new(width_dip: f32, height_dip: f32, compact: bool) -> Self {
+        Self {
+            width_dip,
+            height_dip,
+            compact,
+            single_line: false,
+            show_cover: true,
+        }
+    }
+
+    pub fn with_single_line(mut self, single_line: bool) -> Self {
+        self.single_line = single_line;
+        self
+    }
+
+    pub fn with_show_cover(mut self, show_cover: bool) -> Self {
+        self.show_cover = show_cover;
+        self
+    }
+
+    pub fn cover_size(&self) -> f32 {
+        if self.compact { 22.0 } else { 32.0 }
+    }
+
+    pub fn cover_left(&self) -> f32 {
+        if self.compact { 4.0 } else { 7.0 }
+    }
+
+    pub fn cover_radius(&self) -> f32 {
+        if self.compact { 3.0 } else { 4.0 }
+    }
+
+    pub fn cover_rect(&self) -> D2D_RECT_F {
+        let size = self.cover_size();
+        let left = self.cover_left();
+        D2D_RECT_F {
+            left,
+            top: (self.height_dip - size) * 0.5,
+            right: left + size,
+            bottom: (self.height_dip + size) * 0.5,
+        }
+    }
+
+    pub fn text_left(&self) -> f32 {
+        if self.show_cover {
+            if self.compact { 30.0 } else { 49.0 }
+        } else if self.compact {
+            8.0
+        } else {
+            12.0
+        }
+    }
+
+    /// Horizontal space reserved for the transport controls plus gap before the text.
+    pub fn controls_reserve(&self) -> f32 {
+        if self.compact { 76.0 } else { 101.0 }
+    }
+
+    pub fn trailing_pad(&self) -> f32 {
+        if self.compact { 8.0 } else { 12.0 }
+    }
+
+    pub fn text_right(&self, show_controls: bool) -> f32 {
+        if show_controls {
+            self.width_dip - self.controls_reserve()
+        } else {
+            self.width_dip - self.trailing_pad()
+        }
+    }
+
+    pub fn line_height(&self) -> f32 {
+        if self.compact { 12.0 } else { 16.0 }
+    }
+
+    pub fn bottom_line_height(&self) -> f32 {
+        if self.compact { 12.0 } else { 15.5 }
+    }
+
+    pub fn title_y(&self) -> f32 {
+        if self.single_line {
+            return ((self.height_dip - self.line_height()) * 0.5).max(0.0);
+        }
+        let rows = if self.compact { 24.0 } else { 30.0 };
+        ((self.height_dip - rows) * 0.5).max(0.0)
+    }
+
+    pub fn bottom_y(&self) -> f32 {
+        self.title_y() + if self.compact { 12.0 } else { 15.0 }
+    }
+
+    pub fn button_size(&self) -> f32 {
+        if self.compact { 20.0 } else { 28.0 }
+    }
+
+    pub fn button_radius(&self) -> f32 {
+        4.0
+    }
+
+    fn button_spacing(&self) -> f32 {
+        self.button_size() + 2.0
+    }
+
+    fn control_right_edge(&self) -> f32 {
+        self.width_dip - if self.compact { 4.0 } else { 5.0 }
+    }
+
+    pub fn next_rect(&self) -> D2D_RECT_F {
+        let size = self.button_size();
+        let left = self.control_right_edge() - size;
+        let top = (self.height_dip - size) * 0.5;
+        D2D_RECT_F {
+            left,
+            top,
+            right: left + size,
+            bottom: top + size,
+        }
+    }
+
+    pub fn play_rect(&self) -> D2D_RECT_F {
+        let size = self.button_size();
+        let left = self.next_rect().left - self.button_spacing();
+        let top = (self.height_dip - size) * 0.5;
+        D2D_RECT_F {
+            left,
+            top,
+            right: left + size,
+            bottom: top + size,
+        }
+    }
+
+    pub fn prev_rect(&self) -> D2D_RECT_F {
+        let size = self.button_size();
+        let left = self.play_rect().left - self.button_spacing();
+        let top = (self.height_dip - size) * 0.5;
+        D2D_RECT_F {
+            left,
+            top,
+            right: left + size,
+            bottom: top + size,
+        }
+    }
+}
+
+pub struct TaskbarDrawParams<'a> {
+    pub width_dip: f32,
+    pub offset_x_dip: f32,
+    pub height_dip: f32,
+    pub compact: bool,
     pub title: &'a str,
     pub artist: &'a str,
     pub lyrics_mode: bool,
@@ -439,6 +746,11 @@ pub struct TaskbarDrawParams<'a> {
     pub is_light: bool,
     pub accent_rgb: Option<(f32, f32, f32)>,
     pub volume_hud: Option<(u32, f32)>,
+    pub single_line: bool,
+    pub show_cover: bool,
+    pub background_opacity: u32,
+    pub reduced_motion: bool,
+    pub high_contrast: bool,
 }
 
 /// Returns true if any continuous animation (marquee scroll) is currently active.
@@ -449,7 +761,22 @@ pub fn draw_taskbar_widget(
 ) -> bool {
     let rt = &surface.rt;
     let mut needs_anim = false;
-    let ink = if p.is_light { 0.08 } else { 1.0 };
+    let m = TaskbarMetrics::new(p.width_dip, p.height_dip, p.compact)
+        .with_single_line(p.compact && p.single_line)
+        .with_show_cover(p.show_cover);
+    let single_line = m.single_line;
+    let sys = if p.high_contrast {
+        SystemColors::load()
+    } else {
+        SystemColors::default()
+    };
+    let palette = UiPalette::resolve(p.high_contrast, p.is_light, p.accent_rgb, sys);
+    let ink = palette.ink;
+    let title_fmt = if p.compact { &ctx.fmt_tb_title_sm } else { &ctx.fmt_tb_title };
+    let artist_fmt = if p.compact { &ctx.fmt_tb_artist_sm } else { &ctx.fmt_tb_artist };
+    let lyric_fmt = if p.compact { &ctx.fmt_tb_lyric_sm } else { &ctx.fmt_tb_lyric };
+    let icon_fmt = if p.compact { &ctx.fmt_tb_icon_sm } else { &ctx.fmt_tb_icon };
+    let note_fmt = if p.compact { &ctx.fmt_tb_note_sm } else { &ctx.fmt_tb_note };
 
     unsafe {
         rt.BeginDraw();
@@ -457,123 +784,234 @@ pub fn draw_taskbar_widget(
         // entire widget surface instead of clicking through alpha==0 pixels.
         rt.Clear(Some(&Rgba(0.0, 0.0, 0.0, 1.0 / 255.0).to_d2d()));
 
-        // Subtle Windows 11 hover capsule (fully transparent at rest)
-        if p.hover_alpha > 0.005 {
-            let bg_alpha = if p.is_light { 0.06 } else { 0.08 } * p.hover_alpha;
-            let bd_color = if let Some((ar, ag, ab)) = p.accent_rgb {
-                Rgba(ar, ag, ab, 0.28 * p.hover_alpha)
-            } else {
-                Rgba(ink, ink, ink, if p.is_light { 0.12 } else { 0.08 } * p.hover_alpha)
-            };
-            let bg_brush = solid_brush(rt, Rgba(ink, ink, ink, bg_alpha));
-            let bd_brush = solid_brush(rt, bd_color);
-            let rrect = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: 0.5,
-                    top: 0.5,
-                    right: p.width_dip - 0.5,
-                    bottom: p.height_dip - 0.5,
-                },
-                radiusX: 4.0,
-                radiusY: 4.0,
-            };
-            if let Ok(b) = bg_brush {
+        // The hit surface may be wider than the layout (controls hidden): offset the
+        // layout within it (right-aligned for right-positioned widgets).
+        if p.offset_x_dip.abs() > 0.01 {
+            rt.SetTransform(&windows::Foundation::Numerics::Matrix3x2::translation(
+                p.offset_x_dip,
+                0.0,
+            ));
+        }
+
+        // Subtle Windows 11 hover/rest capsule (fully transparent at rest when opacity == 0)
+        let capsule_radius = if p.compact { 4.0 } else { 6.0 };
+        let rrect = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: 0.5,
+                top: 0.5,
+                right: p.width_dip - 0.5,
+                bottom: p.height_dip - 0.5,
+            },
+            radiusX: capsule_radius,
+            radiusY: capsule_radius,
+        };
+        if palette.high_contrast {
+            if let Ok(b) = solid_brush(rt, palette.opaque_bg()) {
                 rt.FillRoundedRectangle(&rrect, &b);
             }
-            if let Ok(b) = bd_brush {
+            let border = if p.hover_alpha > 0.5 {
+                palette.highlight()
+            } else {
+                palette.border(1.0)
+            };
+            if let Ok(b) = solid_brush(rt, border) {
                 rt.DrawRoundedRectangle(&rrect, &b, 1.0, None);
+            }
+        } else {
+            let rest_o = (p.background_opacity.min(100) as f32) / 100.0;
+            if rest_o > 0.005 {
+                let rest_bg = if p.is_light {
+                    Rgba(0.08, 0.08, 0.08, 0.14 * rest_o)
+                } else {
+                    Rgba(1.0, 1.0, 1.0, 0.22 * rest_o)
+                };
+                if let Ok(b) = solid_brush(rt, rest_bg) {
+                    rt.FillRoundedRectangle(&rrect, &b);
+                }
+                // Subtle glass hairline border for resting capsule depth
+                let rest_bd = if p.is_light {
+                    Rgba(0.08, 0.08, 0.08, 0.10 * rest_o)
+                } else {
+                    Rgba(1.0, 1.0, 1.0, 0.14 * rest_o)
+                };
+                if let Ok(b) = solid_brush(rt, rest_bd) {
+                    rt.DrawRoundedRectangle(&rrect, &b, 1.0, None);
+                }
+                // Crisp 1px top specular highlight
+                let glint = if p.is_light {
+                    Rgba(1.0, 1.0, 1.0, 0.52 * rest_o)
+                } else {
+                    Rgba(1.0, 1.0, 1.0, 0.22 * rest_o)
+                };
+                if let Ok(b) = solid_brush(rt, glint) {
+                    rt.DrawLine(
+                        D2D_POINT_2F { x: capsule_radius, y: 1.2 },
+                        D2D_POINT_2F { x: (p.width_dip - capsule_radius).max(capsule_radius), y: 1.2 },
+                        &b,
+                        1.0,
+                        None,
+                    );
+                }
+            }
+            if p.hover_alpha > 0.005 {
+                let bg_alpha = if p.is_light { 0.06 } else { 0.08 } * p.hover_alpha;
+                let bd_color = if let Some((ar, ag, ab)) = palette.accent {
+                    Rgba(ar, ag, ab, 0.34 * p.hover_alpha)
+                } else {
+                    Rgba(ink, ink, ink, if p.is_light { 0.12 } else { 0.10 } * p.hover_alpha)
+                };
+                if let Ok(b) = solid_brush(rt, Rgba(ink, ink, ink, bg_alpha)) {
+                    rt.FillRoundedRectangle(&rrect, &b);
+                }
+                if let Ok(b) = solid_brush(rt, bd_color) {
+                    rt.DrawRoundedRectangle(&rrect, &b, 1.0, None);
+                }
+                // Subtle top edge highlight on hover
+                let hover_glint = if p.is_light {
+                    Rgba(1.0, 1.0, 1.0, 0.45 * p.hover_alpha)
+                } else {
+                    Rgba(1.0, 1.0, 1.0, 0.16 * p.hover_alpha)
+                };
+                if let Ok(b) = solid_brush(rt, hover_glint) {
+                    rt.DrawLine(
+                        D2D_POINT_2F { x: capsule_radius, y: 1.2 },
+                        D2D_POINT_2F { x: (p.width_dip - capsule_radius).max(capsule_radius), y: 1.2 },
+                        &b,
+                        1.0,
+                        None,
+                    );
+                }
             }
         }
 
-        // Album cover (32x32, centered vertically, left 7px)
-        let cover_rect = D2D_RECT_F {
-            left: 7.0,
-            top: (p.height_dip - 32.0) * 0.5,
-            right: 39.0,
-            bottom: (p.height_dip + 32.0) * 0.5,
-        };
-        draw_rounded_cover(
-            ctx,
-            rt,
-            surface.cover(),
-            cover_rect,
-            4.0,
-            &ctx.fmt_tb_note,
-            Rgba(ink, ink, ink, 0.08),
-            Rgba(ink, ink, ink, 0.14),
-            ink,
-        );
+        // Album cover (hidden when ShowCover is off)
+        if p.show_cover {
+            let cr = m.cover_rect();
+            let rad = m.cover_radius();
+            if !palette.high_contrast {
+                // Soft grounding shadow beneath cover art
+                let sh_rr = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: cr.left,
+                        top: cr.top + 1.0,
+                        right: cr.right,
+                        bottom: cr.bottom + 1.0,
+                    },
+                    radiusX: rad,
+                    radiusY: rad,
+                };
+                let sh_a = if p.is_light { 0.16 } else { 0.30 };
+                if let Ok(sb) = solid_brush(rt, Rgba(0.0, 0.0, 0.0, sh_a)) {
+                    rt.FillRoundedRectangle(&sh_rr, &sb);
+                }
+            }
+            let cover_bg = palette.panel_bg(Rgba(ink, ink, ink, 0.08));
+            let cover_border = if palette.high_contrast {
+                palette.border(1.0)
+            } else if p.is_light {
+                Rgba(0.0, 0.0, 0.0, 0.12)
+            } else {
+                Rgba(1.0, 1.0, 1.0, 0.18)
+            };
+            draw_rounded_cover(
+                ctx,
+                rt,
+                surface.cover(),
+                cr,
+                rad,
+                note_fmt,
+                cover_bg,
+                cover_border,
+                palette.text(0.70),
+            );
+        }
 
         // Text viewport between cover and buttons
-        let text_left = 49.0;
-        let text_right = if p.show_controls {
-            p.width_dip - 101.0
-        } else {
-            p.width_dip - 12.0
-        };
+        let text_left = m.text_left();
+        let text_right = m.text_right(p.show_controls);
         let text_width = (text_right - text_left).max(10.0);
 
-        // Top line: Title (or Title · Artist in lyrics mode)
-        let secondary = if p.lyrics_mode && !p.artist.trim().is_empty() {
-            format!(" · {}", p.artist)
-        } else {
-            String::new()
-        };
-        let top_sig = format!("{}\0{}", p.title, secondary);
-        p.top_marquee.reset_if_changed(&top_sig, None);
+        // In single-line mode the volume HUD replaces the title row.
+        let hud_replaces_title = single_line && p.volume_hud.is_some();
+        if !hud_replaces_title {
+            // Top line: Title (or Title · Artist in lyrics mode and single-line mode)
+            let secondary = if (single_line || p.lyrics_mode) && !p.artist.trim().is_empty() {
+                format!(" · {}", p.artist)
+            } else {
+                String::new()
+            };
+            let top_sig = format!("{}\0{}", p.title, secondary);
+            p.top_marquee.reset_if_changed(&top_sig, None);
 
-        let top_y = (p.height_dip - 30.0) * 0.5;
-        let top_anim = draw_marquee_line(
-            ctx,
-            rt,
-            p.title,
-            &secondary,
-            &ctx.fmt_tb_title,
-            Rgba(ink, ink, ink, 0.96),
-            Rgba(ink, ink, ink, 0.60),
-            text_left,
-            top_y,
-            text_width,
-            16.0,
-            p.top_marquee,
-            1.0,
-        );
-        needs_anim |= top_anim;
+            let top_y = m.title_y();
+            let top_anim = draw_marquee_line(
+                ctx,
+                rt,
+                p.title,
+                &secondary,
+                title_fmt,
+                palette.text(0.96),
+                palette.text(0.60),
+                text_left,
+                top_y,
+                text_width,
+                m.line_height(),
+                p.top_marquee,
+                1.0,
+                p.reduced_motion,
+            );
+            needs_anim |= top_anim;
+        }
 
-        let bottom_y = top_y + 15.0;
         if let Some((pct, v_alpha)) = p.volume_hud {
-            // Compact inline Spotify volume HUD in the bottom row
+            // Compact inline Spotify volume HUD (bottom row, or the single line in single-line mode)
+            let (hud_y, hud_h) = if single_line {
+                (m.title_y(), m.line_height())
+            } else {
+                (m.bottom_y(), m.bottom_line_height())
+            };
             let glyph = if pct == 0 { "\u{E74F}" } else { "\u{E767}" };
+            let glyph_w = if p.compact { 12.0 } else { 16.0 };
+            let pct_w = if p.compact { 24.0 } else { 30.0 };
+            let glyph_color = if palette.high_contrast {
+                palette.text(1.0)
+            } else {
+                Rgba(ink, ink, ink, 0.90 * v_alpha)
+            };
             draw_simple_text(
                 rt,
                 glyph,
-                &ctx.fmt_tb_icon,
-                Rgba(ink, ink, ink, 0.90 * v_alpha),
+                icon_fmt,
+                glyph_color,
                 D2D_RECT_F {
                     left: text_left - 2.0,
-                    top: bottom_y,
-                    right: text_left + 14.0,
-                    bottom: bottom_y + 15.0,
+                    top: hud_y,
+                    right: text_left - 2.0 + glyph_w,
+                    bottom: hud_y + hud_h,
                 },
             );
             let pct_str = format!("{pct}%");
-            let pct_w = 30.0;
+            let pct_color = if palette.high_contrast {
+                palette.text(1.0)
+            } else {
+                Rgba(ink, ink, ink, 0.85 * v_alpha)
+            };
             draw_simple_text(
                 rt,
                 &pct_str,
-                &ctx.fmt_tb_artist,
-                Rgba(ink, ink, ink, 0.85 * v_alpha),
+                artist_fmt,
+                pct_color,
                 D2D_RECT_F {
                     left: text_right - pct_w,
-                    top: bottom_y,
+                    top: hud_y,
                     right: text_right,
-                    bottom: bottom_y + 15.0,
+                    bottom: hud_y + hud_h,
                 },
             );
-            let bar_l = text_left + 18.0;
-            let bar_r = (text_right - pct_w - 6.0).max(bar_l + 20.0);
-            let bar_h = 3.5;
-            let bar_t = bottom_y + (15.0 - bar_h) * 0.5;
+            let bar_l = text_left - 2.0 + glyph_w + 2.0;
+            let bar_r = (text_right - pct_w - if p.compact { 4.0 } else { 6.0 }).max(bar_l + 20.0);
+            let bar_h = if p.compact { 3.0 } else { 3.5 };
+            let bar_t = hud_y + (hud_h - bar_h) * 0.5;
             let track_rr = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: bar_l,
@@ -584,16 +1022,17 @@ pub fn draw_taskbar_widget(
                 radiusX: bar_h * 0.5,
                 radiusY: bar_h * 0.5,
             };
-            if let Ok(tb) = solid_brush(rt, Rgba(ink, ink, ink, 0.22 * v_alpha)) {
+            let track_color = if palette.high_contrast {
+                palette.border(1.0)
+            } else {
+                Rgba(ink, ink, ink, 0.22 * v_alpha)
+            };
+            if let Ok(tb) = solid_brush(rt, track_color) {
                 rt.FillRoundedRectangle(&track_rr, &tb);
             }
             let fill_w = (bar_r - bar_l) * (pct.min(100) as f32 / 100.0);
             if fill_w > 0.5 {
-                let fill_col = if let Some((ar, ag, ab)) = p.accent_rgb {
-                    Rgba(ar, ag, ab, 0.95 * v_alpha)
-                } else {
-                    Rgba(ink, ink, ink, 0.92 * v_alpha)
-                };
+                let fill_col = palette.accent(0.95 * v_alpha);
                 let fill_rr = D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F {
                         left: bar_l,
@@ -608,9 +1047,11 @@ pub fn draw_taskbar_widget(
                     rt.FillRoundedRectangle(&fill_rr, &fb);
                 }
             }
-        } else {
+        } else if !single_line {
             // Bottom line: Artist (normal) or synced lyric (lyrics mode)
-            let bottom_color = if p.lyrics_mode {
+            let bottom_color = if palette.high_contrast {
+                palette.text(1.0)
+            } else if p.lyrics_mode {
                 if p.bottom_is_instrumental {
                     Rgba(ink, ink, ink, 0.54 * p.bottom_alpha)
                 } else {
@@ -619,11 +1060,7 @@ pub fn draw_taskbar_widget(
             } else {
                 Rgba(ink, ink, ink, 0.65)
             };
-            let bottom_fmt = if p.lyrics_mode {
-                &ctx.fmt_tb_lyric
-            } else {
-                &ctx.fmt_tb_artist
-            };
+            let bottom_fmt = if p.lyrics_mode { lyric_fmt } else { artist_fmt };
             let timed_opt = if p.lyrics_mode { p.timed_lyric_ms } else { None };
             let bottom_sig = format!("{}\0{:?}", p.bottom_text, timed_opt);
             p.bottom_marquee.reset_if_changed(&bottom_sig, timed_opt);
@@ -637,96 +1074,68 @@ pub fn draw_taskbar_widget(
                 bottom_color,
                 bottom_color,
                 text_left,
-                bottom_y + p.bottom_slide_y,
+                m.bottom_y() + p.bottom_slide_y,
                 text_width,
-                15.5,
+                m.bottom_line_height(),
                 p.bottom_marquee,
                 p.bottom_alpha,
+                p.reduced_motion,
             );
             needs_anim |= bottom_anim;
         }
 
         if p.show_controls {
-            // Previous button (28x28)
-            let prev_rect = taskbar_prev_rect(p.width_dip, p.height_dip);
+            let btn_radius = m.button_radius();
+            // Previous button
             draw_icon_button(
                 rt,
-                prev_rect,
-                4.0,
+                m.prev_rect(),
+                btn_radius,
                 "\u{E892}",
-                &ctx.fmt_tb_icon,
+                icon_fmt,
                 p.hover_prev,
                 p.press_prev,
                 false,
                 ink,
+                &palette,
             );
 
-            // Play / Pause button (28x28)
-            let play_rect = taskbar_play_rect(p.width_dip, p.height_dip);
+            // Play / Pause button
             draw_icon_button(
                 rt,
-                play_rect,
-                4.0,
+                m.play_rect(),
+                btn_radius,
                 if p.is_playing { "\u{E769}" } else { "\u{E768}" },
-                &ctx.fmt_tb_icon,
+                icon_fmt,
                 p.hover_play,
                 p.press_play,
                 false,
                 ink,
+                &palette,
             );
 
-            // Next button (28x28)
-            let next_rect = taskbar_next_rect(p.width_dip, p.height_dip);
+            // Next button
             draw_icon_button(
                 rt,
-                next_rect,
-                4.0,
+                m.next_rect(),
+                btn_radius,
                 "\u{E893}",
-                &ctx.fmt_tb_icon,
+                icon_fmt,
                 p.hover_next,
                 p.press_next,
                 false,
                 ink,
+                &palette,
             );
         }
 
+        if p.offset_x_dip.abs() > 0.01 {
+            rt.SetTransform(&windows::Foundation::Numerics::Matrix3x2::identity());
+        }
         let _ = rt.EndDraw(None, None);
     }
 
     needs_anim
-}
-
-pub fn taskbar_prev_rect(width_dip: f32, height_dip: f32) -> D2D_RECT_F {
-    let left = width_dip - 93.0;
-    let top = (height_dip - 28.0) * 0.5;
-    D2D_RECT_F {
-        left,
-        top,
-        right: left + 28.0,
-        bottom: top + 28.0,
-    }
-}
-
-pub fn taskbar_play_rect(width_dip: f32, height_dip: f32) -> D2D_RECT_F {
-    let left = width_dip - 63.0;
-    let top = (height_dip - 28.0) * 0.5;
-    D2D_RECT_F {
-        left,
-        top,
-        right: left + 28.0,
-        bottom: top + 28.0,
-    }
-}
-
-pub fn taskbar_next_rect(width_dip: f32, height_dip: f32) -> D2D_RECT_F {
-    let left = width_dip - 33.0;
-    let top = (height_dip - 28.0) * 0.5;
-    D2D_RECT_F {
-        left,
-        top,
-        right: left + 28.0,
-        bottom: top + 28.0,
-    }
 }
 
 pub struct FlyoutDrawParams<'a> {
@@ -738,6 +1147,7 @@ pub struct FlyoutDrawParams<'a> {
     pub is_playing: bool,
     pub pos_ms: i64,
     pub dur_ms: i64,
+    pub dragging_progress: Option<f32>,
     pub hover_progress: bool,
     pub hover_prev: bool,
     pub press_prev: bool,
@@ -745,6 +1155,9 @@ pub struct FlyoutDrawParams<'a> {
     pub press_play: bool,
     pub hover_next: bool,
     pub press_next: bool,
+    pub volume_muted: bool,
+    pub hover_mute: bool,
+    pub press_mute: bool,
     pub title_marquee: &'a mut MarqueeState,
     pub is_light: bool,
     pub accent_rgb: Option<(f32, f32, f32)>,
@@ -752,6 +1165,8 @@ pub struct FlyoutDrawParams<'a> {
     pub lyric_transition: Option<(f32, f32)>,
     pub hover_lyric: Option<usize>,
     pub press_lyric: Option<usize>,
+    pub reduced_motion: bool,
+    pub high_contrast: bool,
 }
 
 pub const FLYOUT_LYRIC_ROWS: [(f32, f32); 5] = [
@@ -776,11 +1191,11 @@ pub fn flyout_lyric_transition(t: f32, dir: f32) -> (f32, [f32; 5]) {
     let t = t.clamp(0.0, 1.0);
     let ease = 1.0 - (1.0 - t).powi(3);
     let offset_y = (1.0 - ease) * 24.0 * dir;
-    let target = [0.26_f32, 0.52, 0.98, 0.52, 0.26];
+    let target = [0.20_f32, 0.46, 1.0, 0.46, 0.20];
     let from = if dir >= 0.0 {
-        [0.52, 0.98, 0.52, 0.26, 0.0]
+        [0.46, 1.0, 0.46, 0.20, 0.0]
     } else {
-        [0.0, 0.26, 0.52, 0.98, 0.52]
+        [0.0, 0.20, 0.46, 1.0, 0.46]
     };
     let alphas = std::array::from_fn(|i| from[i] + (target[i] - from[i]) * ease);
     (offset_y, alphas)
@@ -836,6 +1251,15 @@ pub fn flyout_next_rect(width_dip: f32) -> D2D_RECT_F {
     }
 }
 
+pub fn flyout_mute_rect() -> D2D_RECT_F {
+    D2D_RECT_F {
+        left: 267.0,
+        top: 138.0,
+        right: 291.0,
+        bottom: 162.0,
+    }
+}
+
 pub fn draw_flyout(
     ctx: &RenderContext,
     surface: &LayeredSurface,
@@ -843,13 +1267,19 @@ pub fn draw_flyout(
 ) -> bool {
     let rt = &surface.rt;
     let mut needs_anim = false;
-    let ink = if p.is_light { 0.08 } else { 1.0 };
+    let sys = if p.high_contrast {
+        SystemColors::load()
+    } else {
+        SystemColors::default()
+    };
+    let palette = UiPalette::resolve(p.high_contrast, p.is_light, p.accent_rgb, sys);
+    let ink = palette.ink;
 
     unsafe {
         rt.BeginDraw();
         rt.Clear(Some(&Rgba(0.0, 0.0, 0.0, 0.0).to_d2d()));
 
-        // Subtle translucent tint over native ACCENT_ENABLE_BLURBEHIND
+        // Subtle translucent tint over native ACCENT_ENABLE_BLURBEHIND (opaque system panel in high contrast)
         let panel_rect = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
                 left: 0.5,
@@ -865,35 +1295,129 @@ pub fn draw_flyout(
         } else {
             Rgba(22.0 / 255.0, 22.0 / 255.0, 22.0 / 255.0, 0.34)
         };
-        if let Ok(bg) = solid_brush(rt, base_bg) {
+        if let Ok(bg) = solid_brush(rt, palette.panel_bg(base_bg)) {
             rt.FillRoundedRectangle(&panel_rect, &bg);
         }
-        if let Some((ar, ag, ab)) = p.accent_rgb {
-            let tint_a = if p.is_light { 0.10 } else { 0.14 };
-            if let Ok(tb) = solid_brush(rt, Rgba(ar, ag, ab, tint_a)) {
-                rt.FillRoundedRectangle(&panel_rect, &tb);
+        if !palette.high_contrast {
+            if let Some((ar, ag, ab)) = palette.accent {
+                let tint_a = if p.is_light { 0.10 } else { 0.14 };
+                if let Ok(tb) = solid_brush(rt, Rgba(ar, ag, ab, tint_a)) {
+                    rt.FillRoundedRectangle(&panel_rect, &tb);
+                }
             }
         }
-        let bd_color = if let Some((ar, ag, ab)) = p.accent_rgb {
-            Rgba(ar, ag, ab, 0.28)
+        let bd_color = if palette.high_contrast {
+            palette.border(1.0)
+        } else if let Some((ar, ag, ab)) = palette.accent {
+            Rgba(ar, ag, ab, 0.30)
         } else {
-            Rgba(ink, ink, ink, if p.is_light { 0.14 } else { 0.15 })
+            Rgba(ink, ink, ink, if p.is_light { 0.14 } else { 0.16 })
         };
         if let Ok(bd) = solid_brush(rt, bd_color) {
             rt.DrawRoundedRectangle(&panel_rect, &bd, 1.0, None);
         }
+        // Inner specular glass hairline for layered Windows 11 depth
+        if !palette.high_contrast {
+            let inner_rect = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: 1.5,
+                    top: 1.5,
+                    right: p.width_dip - 1.5,
+                    bottom: p.height_dip - 1.5,
+                },
+                radiusX: 7.0,
+                radiusY: 7.0,
+            };
+            let inner_col = if p.is_light {
+                Rgba(1.0, 1.0, 1.0, 0.45)
+            } else {
+                Rgba(1.0, 1.0, 1.0, 0.11)
+            };
+            if let Ok(ib) = solid_brush(rt, inner_col) {
+                rt.DrawRoundedRectangle(&inner_rect, &ib, 1.0, None);
+            }
+        }
 
-        // Large 84x84 cover art
+        // Large 84x84 cover art with smooth radial ambient glow + grounding shadow
+        let cover_rect = flyout_cover_rect();
+        if !palette.high_contrast {
+            let (gr, gg, gb) = palette.accent.unwrap_or((ink, ink, ink));
+            let peak = if p.is_light { 0.16 } else { 0.30 };
+            let stops = [
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: Rgba(gr, gg, gb, peak).to_d2d(),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 0.42,
+                    color: Rgba(gr, gg, gb, peak * 0.50).to_d2d(),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 0.72,
+                    color: Rgba(gr, gg, gb, peak * 0.16).to_d2d(),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: Rgba(gr, gg, gb, 0.0).to_d2d(),
+                },
+            ];
+            let cx = (cover_rect.left + cover_rect.right) * 0.5;
+            let cy = (cover_rect.top + cover_rect.bottom) * 0.5;
+            let glow_r = 78.0_f32;
+            if let Ok(sc) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
+                let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                    center: D2D_POINT_2F { x: cx, y: cy },
+                    gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
+                    radiusX: glow_r,
+                    radiusY: glow_r,
+                };
+                if let Ok(glow_brush) = rt.CreateRadialGradientBrush(&props, None, &sc) {
+                    let clip_rr = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: 1.0,
+                            top: 1.0,
+                            right: p.width_dip - 1.0,
+                            bottom: p.height_dip - 1.0,
+                        },
+                        radiusX: 7.5,
+                        radiusY: 7.5,
+                    };
+                    let _ = rt.FillRoundedRectangle(&clip_rr, &glow_brush);
+                }
+            }
+            let shadow_rr = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: cover_rect.left + 0.5,
+                    top: cover_rect.top + 2.5,
+                    right: cover_rect.right - 0.5,
+                    bottom: cover_rect.bottom + 2.5,
+                },
+                radiusX: 8.0,
+                radiusY: 8.0,
+            };
+            let sh_a = if p.is_light { 0.18 } else { 0.34 };
+            if let Ok(sb) = solid_brush(rt, Rgba(0.0, 0.0, 0.0, sh_a)) {
+                rt.FillRoundedRectangle(&shadow_rr, &sb);
+            }
+        }
+        let cover_bg = palette.panel_bg(Rgba(ink, ink, ink, 0.10));
+        let cover_border = if palette.high_contrast {
+            palette.border(1.0)
+        } else if p.is_light {
+            Rgba(0.0, 0.0, 0.0, 0.12)
+        } else {
+            Rgba(1.0, 1.0, 1.0, 0.20)
+        };
         draw_rounded_cover(
             ctx,
             rt,
             surface.cover(),
-            flyout_cover_rect(),
+            cover_rect,
             8.0,
             &ctx.fmt_fl_note,
-            Rgba(ink, ink, ink, 0.10),
-            Rgba(ink, ink, ink, 0.14),
-            ink,
+            cover_bg,
+            cover_border,
+            palette.text(0.70),
         );
 
         // Right metadata block
@@ -909,21 +1433,22 @@ pub fn draw_flyout(
             p.title,
             "",
             &ctx.fmt_fl_title,
-            Rgba(ink, ink, ink, 0.98),
-            Rgba(ink, ink, ink, 0.98),
+            palette.text(0.98),
+            palette.text(0.98),
             info_left,
             base_y,
             info_width,
             20.0,
             p.title_marquee,
             1.0,
+            p.reduced_motion,
         );
 
         draw_simple_text(
             rt,
             p.artist,
             &ctx.fmt_fl_artist,
-            Rgba(ink, ink, ink, 0.72),
+            palette.text(0.72),
             D2D_RECT_F {
                 left: info_left,
                 top: base_y + 22.0,
@@ -937,7 +1462,7 @@ pub fn draw_flyout(
                 rt,
                 p.album,
                 &ctx.fmt_fl_album,
-                Rgba(ink, ink, ink, 0.48),
+                palette.text(0.48),
                 D2D_RECT_F {
                     left: info_left,
                     top: base_y + 41.0,
@@ -954,7 +1479,7 @@ pub fn draw_flyout(
             rt,
             &elapsed_s,
             &ctx.fmt_fl_time_l,
-            Rgba(ink, ink, ink, 0.55),
+            palette.text(0.55),
             D2D_RECT_F {
                 left: 14.0,
                 top: 110.0,
@@ -966,7 +1491,7 @@ pub fn draw_flyout(
             rt,
             &total_s,
             &ctx.fmt_fl_time_r,
-            Rgba(ink, ink, ink, 0.55),
+            palette.text(0.55),
             D2D_RECT_F {
                 left: p.width_dip - 46.0,
                 top: 110.0,
@@ -976,7 +1501,11 @@ pub fn draw_flyout(
         );
 
         let hit = flyout_progress_hit_rect(p.width_dip);
-        let bar_h = if p.hover_progress { 5.0 } else { 3.5 };
+        let bar_h = if p.hover_progress || p.dragging_progress.is_some() {
+            5.0
+        } else {
+            3.5
+        };
         let bar_top = 118.0 - bar_h * 0.5;
         let track_rrect = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
@@ -988,31 +1517,64 @@ pub fn draw_flyout(
             radiusX: bar_h * 0.5,
             radiusY: bar_h * 0.5,
         };
-        if let Ok(tb) = solid_brush(rt, Rgba(ink, ink, ink, 0.16)) {
+        let track_col = if palette.high_contrast {
+            palette.border(1.0)
+        } else {
+            Rgba(ink, ink, ink, 0.16)
+        };
+        if let Ok(tb) = solid_brush(rt, track_col) {
             rt.FillRoundedRectangle(&track_rrect, &tb);
         }
-        if p.dur_ms > 0 {
-            let ratio = (p.pos_ms as f32 / p.dur_ms as f32).clamp(0.0, 1.0);
-            let fill_w = (hit.right - hit.left) * ratio;
-            if fill_w > 0.5 {
-                let fill_rrect = D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F {
-                        left: hit.left,
-                        top: bar_top,
-                        right: hit.left + fill_w,
-                        bottom: bar_top + bar_h,
-                    },
-                    radiusX: bar_h * 0.5,
-                    radiusY: bar_h * 0.5,
+        let progress_ratio = if let Some(r) = p.dragging_progress {
+            r.clamp(0.0, 1.0)
+        } else if p.dur_ms > 0 {
+            (p.pos_ms as f32 / p.dur_ms as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let progress_fill_col = if palette.high_contrast {
+            palette.highlight()
+        } else if let Some((ar, ag, ab)) = palette.accent {
+            Rgba(ar * 0.55 + ink * 0.45, ag * 0.55 + ink * 0.45, ab * 0.55 + ink * 0.45, 0.94)
+        } else {
+            Rgba(ink, ink, ink, 0.91)
+        };
+        let fill_w = (hit.right - hit.left) * progress_ratio;
+        if fill_w > 0.5 {
+            let fill_rrect = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: hit.left,
+                    top: bar_top,
+                    right: hit.left + fill_w,
+                    bottom: bar_top + bar_h,
+                },
+                radiusX: bar_h * 0.5,
+                radiusY: bar_h * 0.5,
+            };
+            if let Ok(fb) = solid_brush(rt, progress_fill_col) {
+                rt.FillRoundedRectangle(&fill_rrect, &fb);
+            }
+        }
+        if p.hover_progress || p.dragging_progress.is_some() {
+            let cx = hit.left + (hit.right - hit.left) * progress_ratio;
+            if !palette.high_contrast {
+                let halo = D2D1_ELLIPSE {
+                    point: D2D_POINT_2F { x: cx, y: 118.0 },
+                    radiusX: 9.0,
+                    radiusY: 9.0,
                 };
-                let fill_col = if let Some((ar, ag, ab)) = p.accent_rgb {
-                    Rgba(ar * 0.55 + ink * 0.45, ag * 0.55 + ink * 0.45, ab * 0.55 + ink * 0.45, 0.94)
-                } else {
-                    Rgba(ink, ink, ink, 0.91)
-                };
-                if let Ok(fb) = solid_brush(rt, fill_col) {
-                    rt.FillRoundedRectangle(&fill_rrect, &fb);
+                let (hr, hg, hb) = palette.accent.unwrap_or((ink, ink, ink));
+                if let Ok(hb_brush) = solid_brush(rt, Rgba(hr, hg, hb, 0.26)) {
+                    rt.FillEllipse(&halo, &hb_brush);
                 }
+            }
+            let thumb = D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x: cx, y: 118.0 },
+                radiusX: 5.5,
+                radiusY: 5.5,
+            };
+            if let Ok(fb) = solid_brush(rt, progress_fill_col) {
+                rt.FillEllipse(&thumb, &fb);
             }
         }
 
@@ -1027,6 +1589,7 @@ pub fn draw_flyout(
             p.press_prev,
             false,
             ink,
+            &palette,
         );
         draw_icon_button(
             rt,
@@ -1038,6 +1601,7 @@ pub fn draw_flyout(
             p.press_play,
             true,
             ink,
+            &palette,
         );
         draw_icon_button(
             rt,
@@ -1049,6 +1613,21 @@ pub fn draw_flyout(
             p.press_next,
             false,
             ink,
+            &palette,
+        );
+
+        // Mute button beside the transport controls
+        draw_icon_button(
+            rt,
+            flyout_mute_rect(),
+            12.0,
+            if p.volume_muted { "\u{E74F}" } else { "\u{E767}" },
+            &ctx.fmt_fl_icon_sm,
+            p.hover_mute,
+            p.press_mute,
+            false,
+            ink,
+            &palette,
         );
 
         // Optional 5-line synced lyrics panel at bottom of flyout
@@ -1068,11 +1647,32 @@ pub fn draw_flyout(
             } else {
                 Rgba(0.0, 0.0, 0.0, 0.16)
             };
-            if let Ok(b) = solid_brush(rt, card_bg) {
+            if let Ok(b) = solid_brush(rt, palette.panel_bg(card_bg)) {
                 rt.FillRoundedRectangle(&card, &b);
             }
-            if let Ok(bd) = solid_brush(rt, Rgba(ink, ink, ink, 0.07)) {
+            let card_border = if palette.high_contrast {
+                palette.border(1.0)
+            } else {
+                Rgba(ink, ink, ink, 0.07)
+            };
+            if let Ok(bd) = solid_brush(rt, card_border) {
                 rt.DrawRoundedRectangle(&card, &bd, 1.0, None);
+            }
+            if !palette.high_contrast {
+                let top_edge = if p.is_light {
+                    Rgba(1.0, 1.0, 1.0, 0.36)
+                } else {
+                    Rgba(1.0, 1.0, 1.0, 0.08)
+                };
+                if let Ok(tb) = solid_brush(rt, top_edge) {
+                    rt.DrawLine(
+                        D2D_POINT_2F { x: 18.0, y: 179.0 },
+                        D2D_POINT_2F { x: p.width_dip - 18.0, y: 179.0 },
+                        &tb,
+                        1.0,
+                        None,
+                    );
+                }
             }
 
             let pill = D2D1_ROUNDED_RECT {
@@ -1082,7 +1682,9 @@ pub fn draw_flyout(
             };
             let active_pressed = p.press_lyric == Some(2);
             let active_hovered = p.hover_lyric == Some(2);
-            let pill_bg = if let Some((ar, ag, ab)) = p.accent_rgb {
+            let pill_bg = if palette.high_contrast {
+                palette.highlight()
+            } else if let Some((ar, ag, ab)) = palette.accent {
                 let alpha = if active_pressed {
                     if p.is_light { 0.10 } else { 0.15 }
                 } else if active_hovered {
@@ -1117,10 +1719,10 @@ pub fn draw_flyout(
                 radiusX: 1.25,
                 radiusY: 1.25,
             };
-            let bar_col = if let Some((ar, ag, ab)) = p.accent_rgb {
-                Rgba(ar, ag, ab, 0.90)
+            let bar_col = if palette.high_contrast {
+                palette.highlight()
             } else {
-                Rgba(ink, ink, ink, 0.55)
+                palette.accent(0.90)
             };
             if let Ok(bb) = solid_brush(rt, bar_col) {
                 rt.FillRoundedRectangle(&bar, &bb);
@@ -1128,7 +1730,7 @@ pub fn draw_flyout(
 
             let (offset_y, alphas) = match p.lyric_transition {
                 Some((t, dir)) => flyout_lyric_transition(t, dir),
-                None => (0.0, [0.26, 0.52, 0.98, 0.52, 0.26]),
+                None => (0.0, [0.20, 0.46, 1.0, 0.46, 0.20]),
             };
 
             let clip = D2D_RECT_F {
@@ -1157,8 +1759,25 @@ pub fn draw_flyout(
                 let is_non_empty = !text.trim().is_empty();
                 let is_pressed = p.press_lyric == Some(slot);
                 let is_hovered = p.hover_lyric == Some(slot);
+                let is_active = slot == 2;
 
-                if slot != 2 && is_non_empty && (is_pressed || is_hovered) {
+                if palette.high_contrast {
+                    if (is_active || (is_non_empty && (is_pressed || is_hovered)))
+                        && !(is_active && is_non_empty)
+                    {
+                        // Active row uses the pill drawn above; hovered non-active rows get a highlight fill.
+                    }
+                    if !is_active && is_non_empty && (is_pressed || is_hovered) {
+                        let row_rr = D2D1_ROUNDED_RECT {
+                            rect: flyout_lyric_row_rect(p.width_dip, slot),
+                            radiusX: 5.0,
+                            radiusY: 5.0,
+                        };
+                        if let Ok(rb) = solid_brush(rt, palette.highlight()) {
+                            rt.FillRoundedRectangle(&row_rr, &rb);
+                        }
+                    }
+                } else if slot != 2 && is_non_empty && (is_pressed || is_hovered) {
                     let row_rr = D2D1_ROUNDED_RECT {
                         rect: flyout_lyric_row_rect(p.width_dip, slot),
                         radiusX: 5.0,
@@ -1188,11 +1807,21 @@ pub fn draw_flyout(
                     alphas[slot]
                 };
 
+                let text_color = if palette.high_contrast {
+                    if is_active || (is_non_empty && (is_pressed || is_hovered)) {
+                        palette.highlight_text()
+                    } else {
+                        palette.text(1.0)
+                    }
+                } else {
+                    Rgba(ink, ink, ink, text_alpha)
+                };
+
                 draw_simple_text(
                     rt,
                     text,
                     fmts[slot],
-                    Rgba(ink, ink, ink, text_alpha),
+                    text_color,
                     D2D_RECT_F {
                         left: lr,
                         top: top + offset_y,
@@ -1219,7 +1848,7 @@ fn draw_rounded_cover(
     fallback_fmt: &IDWriteTextFormat,
     bg_color: Rgba,
     border_color: Rgba,
-    ink: f32,
+    fallback_color: Rgba,
 ) {
     let _ = ctx;
     unsafe {
@@ -1257,7 +1886,7 @@ fn draw_rounded_cover(
             if let Ok(bg) = solid_brush(rt, bg_color) {
                 rt.FillRoundedRectangle(&rrect, &bg);
             }
-            draw_simple_text(rt, "\u{E8D6}", fallback_fmt, Rgba(ink, ink, ink, 0.70), rect);
+            draw_simple_text(rt, "\u{E8D6}", fallback_fmt, fallback_color, rect);
         }
 
         if let Ok(bd) = solid_brush(rt, border_color) {
@@ -1276,6 +1905,7 @@ fn draw_icon_button(
     pressed: bool,
     primary: bool,
     ink: f32,
+    palette: &UiPalette,
 ) {
     unsafe {
         let rrect = D2D1_ROUNDED_RECT {
@@ -1283,6 +1913,26 @@ fn draw_icon_button(
             radiusX: radius,
             radiusY: radius,
         };
+        if palette.high_contrast {
+            let active = pressed || hovered;
+            if active {
+                if let Ok(bg) = solid_brush(rt, palette.highlight()) {
+                    rt.FillRoundedRectangle(&rrect, &bg);
+                }
+            }
+            if primary {
+                if let Ok(bd) = solid_brush(rt, palette.highlight()) {
+                    rt.DrawRoundedRectangle(&rrect, &bd, 1.0, None);
+                }
+            }
+            let glyph_color = if active {
+                palette.highlight_text()
+            } else {
+                palette.text(1.0)
+            };
+            draw_simple_text(rt, glyph, fmt, glyph_color, rect);
+            return;
+        }
         let bg_alpha = if primary {
             if pressed {
                 0.08
@@ -1329,6 +1979,7 @@ fn draw_marquee_line(
     line_h: f32,
     state: &MarqueeState,
     _alpha_hint: f32,
+    reduced_motion: bool,
 ) -> bool {
     if primary.is_empty() && secondary.is_empty() {
         return false;
@@ -1379,7 +2030,7 @@ fn draw_marquee_line(
             bottom: y + line_h + 2.0,
         };
 
-        if text_w <= viewport_w {
+        if reduced_motion || text_w <= viewport_w {
             rt.PushAxisAlignedClip(&clip_rect, windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             rt.DrawTextLayout(
                 D2D_POINT_2F { x, y },
@@ -1595,22 +2246,31 @@ mod tests {
 
     #[test]
     fn taskbar_button_rects_layout() {
-        let w = 316.0;
-        let h = 40.0;
-        let prev = taskbar_prev_rect(w, h);
-        let play = taskbar_play_rect(w, h);
-        let next = taskbar_next_rect(w, h);
+        for (w, h, compact) in [(316.0, 40.0, false), (262.0, 28.0, true)] {
+            let m = TaskbarMetrics::new(w, h, compact);
+            let prev = m.prev_rect();
+            let play = m.play_rect();
+            let next = m.next_rect();
+            let size = m.button_size();
 
-        assert!((prev.right - prev.left - 28.0).abs() < 1e-4);
-        assert!((play.right - play.left - 28.0).abs() < 1e-4);
-        assert!((next.right - next.left - 28.0).abs() < 1e-4);
-        assert!((prev.bottom - prev.top - 28.0).abs() < 1e-4);
-        assert!((play.bottom - play.top - 28.0).abs() < 1e-4);
-        assert!((next.bottom - next.top - 28.0).abs() < 1e-4);
+            assert!((prev.right - prev.left - size).abs() < 1e-4);
+            assert!((play.right - play.left - size).abs() < 1e-4);
+            assert!((next.right - next.left - size).abs() < 1e-4);
+            assert!((prev.bottom - prev.top - size).abs() < 1e-4);
+            assert!((play.bottom - play.top - size).abs() < 1e-4);
+            assert!((next.bottom - next.top - size).abs() < 1e-4);
+            assert!(prev.top >= 0.0 && next.bottom <= h);
 
-        assert!(prev.right < play.left);
-        assert!(play.right < next.left);
-        assert!(next.right <= w);
+            assert!(prev.right < play.left);
+            assert!(play.right < next.left);
+            assert!(next.right <= w);
+            // Text viewport must not overlap the cover or the first button.
+            let text_left = m.text_left();
+            let text_right = m.text_right(true);
+            assert!(text_left > m.cover_rect().right);
+            assert!(text_right < prev.left);
+            assert!(m.cover_rect().top >= 0.0 && m.cover_rect().bottom <= h);
+        }
     }
 
     #[test]
@@ -1626,5 +2286,94 @@ mod tests {
         for i in 0..4 {
             assert!(rows[i].bottom < rows[i + 1].top);
         }
+    }
+
+    #[test]
+    fn high_contrast_palette_ignores_accent_and_is_opaque() {
+        let sys = SystemColors {
+            window: (0.1, 0.2, 0.3),
+            window_text: (0.9, 0.8, 0.7),
+            highlight: (0.0, 0.6, 0.4),
+            highlight_text: (1.0, 1.0, 1.0),
+            window_frame: (0.5, 0.5, 0.5),
+        };
+        let accent = Some((0.9, 0.1, 0.1));
+        let p = UiPalette::resolve(true, true, accent, sys);
+        assert!(p.high_contrast);
+        assert_eq!(p.accent, None);
+        assert_eq!(p.text_rgb, sys.window_text);
+        assert_eq!(p.bg_rgb, sys.window);
+        assert_eq!(p.border_rgb, sys.window_frame);
+        assert_eq!(p.highlight_rgb, sys.highlight);
+        assert_eq!(p.highlight_text_rgb, sys.highlight_text);
+
+        assert_eq!(p.text(0.25).3, 1.0);
+        assert_eq!(p.accent(0.25).3, 1.0);
+        assert_eq!(p.opaque_bg().3, 1.0);
+        assert_eq!(p.panel_bg(Rgba(1.0, 2.0, 3.0, 0.2)).3, 1.0);
+        assert_eq!(p.border(0.1).3, 1.0);
+        assert_eq!(p.highlight().3, 1.0);
+        assert_eq!(p.highlight_text().3, 1.0);
+        let a = p.accent(0.25);
+        assert_eq!((a.0, a.1, a.2), sys.highlight);
+        let t = p.text(0.25);
+        assert_eq!((t.0, t.1, t.2), sys.window_text);
+
+        // Normal mode keeps the cover accent and requested alpha.
+        let normal = UiPalette::resolve(false, false, accent, sys);
+        assert_eq!(normal.accent, accent);
+        assert_eq!(normal.accent(0.5).3, 0.5);
+        assert!((normal.text(0.5).3 - 0.5).abs() < 1e-6);
+        // COLORREF 0x00BBGGRR -> red is the low byte.
+        assert_eq!(colorref_to_rgb(0x00332211), (0x11 as f32 / 255.0, 0x22 as f32 / 255.0, 0x33 as f32 / 255.0));
+    }
+
+    #[test]
+    fn single_line_metrics_center_title_and_skip_bottom_row() {
+        let m = TaskbarMetrics::new(212.0, 32.0, true).with_single_line(true);
+        assert!(m.single_line);
+        let expected = (32.0 - m.line_height()) * 0.5;
+        assert!((m.title_y() - expected).abs() < 1e-4);
+        assert!(m.title_y() >= 0.0);
+
+        let short = TaskbarMetrics::new(148.0, 24.0, true).with_single_line(true);
+        assert!(((24.0 - short.line_height()) * 0.5 - short.title_y()).abs() < 1e-4);
+
+        // Non-single-line compact layout keeps the two-row centering.
+        let two = TaskbarMetrics::new(240.0, 32.0, true);
+        assert!(!two.single_line);
+        assert!(((32.0 - 24.0) * 0.5 - two.title_y()).abs() < 1e-4);
+        assert!(two.bottom_y() > two.title_y());
+    }
+
+    #[test]
+    fn flyout_mute_button_layout() {
+        let mute = flyout_mute_rect();
+        assert_eq!(mute.right - mute.left, 24.0);
+        assert_eq!(mute.bottom - mute.top, 24.0);
+
+        let play = flyout_play_rect(364.0);
+        let next = flyout_next_rect(364.0);
+        assert!(mute.left > next.right);
+        assert!(mute.top >= play.top && mute.bottom <= play.bottom);
+        assert!(mute.right <= 364.0 - 14.0);
+
+        let first_lyric = flyout_lyric_row_rect(364.0, 0);
+        assert!(first_lyric.top > mute.bottom);
+    }
+
+    #[test]
+    fn no_cover_metrics_shift_text_left() {
+        let std_cov = TaskbarMetrics::new(316.0, 40.0, false);
+        let std_no = TaskbarMetrics::new(279.0, 40.0, false).with_show_cover(false);
+        assert_eq!(std_cov.text_left(), 49.0);
+        assert_eq!(std_no.text_left(), 12.0);
+        assert_eq!(std_cov.text_left() - std_no.text_left(), 37.0);
+
+        let sm_cov = TaskbarMetrics::new(240.0, 32.0, true);
+        let sm_no = TaskbarMetrics::new(218.0, 32.0, true).with_show_cover(false);
+        assert_eq!(sm_cov.text_left(), 30.0);
+        assert_eq!(sm_no.text_left(), 8.0);
+        assert_eq!(sm_cov.text_left() - sm_no.text_left(), 22.0);
     }
 }

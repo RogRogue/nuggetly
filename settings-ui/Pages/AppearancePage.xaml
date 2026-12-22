@@ -1,0 +1,145 @@
+<Page
+    x:Class="NuggetlySettings.Pages.AppearancePage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+    Title="Appearance">
+
+    <StackPanel MaxWidth="920" Margin="24,18,28,28">
+        <TextBlock
+            x:Name="PageTitle"
+            Text="Appearance"
+            FontSize="26"
+            FontWeight="SemiBold"
+            Margin="0,0,0,20" />
+
+        <!-- Content & Layout Section -->
+        <TextBlock
+            x:Name="ContentHeader"
+            Text="Content &amp; Layout"
+            FontSize="14"
+            FontWeight="SemiBold"
+            Margin="0,0,0,8" />
+
+        <ui:CardControl Icon="{ui:SymbolIcon TextQuote20}" Margin="0,0,0,4">
+            <ui:CardControl.Header>
+                <StackPanel>
+                    <TextBlock x:Name="LyricsTitle" Text="Show lyrics" FontSize="14" />
+                    <TextBlock x:Name="LyricsDesc" Text="Display synchronized lyrics inside the taskbar widget." FontSize="12" Opacity="0.65" TextWrapping="Wrap" />
+                </StackPanel>
+            </ui:CardControl.Header>
+            <ui:ToggleSwitch x:Name="LyricsToggle" Checked="LyricsToggle_Toggled" Unchecked="LyricsToggle_Toggled" />
+        </ui:CardControl>
+
+        <ui:CardControl Icon="{ui:SymbolIcon PlayCircle24}" Margin="0,0,0,4">
+            <ui:CardControl.Header>
+                <StackPanel>
+                    <TextBlock x:Name="ControlsTitle" Text="Show media controls" FontSize="14" />
+                    <TextBlock x:Name="ControlsDesc" Text="Show previous, play/pause, and next buttons on the taskbar." FontSize="12" Opacity="0.65" TextWrapping="Wrap" />
+                </StackPanel>
+            </ui:CardControl.Header>
+            <ui:ToggleSwitch x:Name="ControlsToggle" Checked="ControlsToggle_Toggled" Unchecked="ControlsToggle_Toggled" />
+        </ui:CardControl>
+
+        <ui:CardControl x:Name="CompactSingleLineCard" Icon="{ui:SymbolIcon TextAlignLeft24}" Margin="0,0,0,4">
+            <ui:CardControl.Header>
+                <StackPanel>
+                    <TextBlock x:Name="CompactSingleLineTitle" Text="Single line in small mode" FontSize="14" />
+                    <TextBlock x:Name="CompactSingleLineDesc" Text="Show the track title and artist together on a single line in compact layout." FontSize="12" Opacity="0.65" TextWrapping="Wrap" />
+                </StackPanel>
+            </ui:CardControl.Header>
+            <ui:ToggleSwitch x:Name="CompactSingleLineToggle" Checked="CompactSingleLineToggle_Toggled" Unchecked="CompactSingleLineToggle_Toggled" />
+        </ui:CardControl>
+
+        <ui:CardControl x:Name="ShowCoverCard" Icon="{ui:SymbolIcon Image24}" Margin="0,0,0,4">
+            <ui:CardControl.Header>
+                <StackPanel>
+                    <TextBlock x:Name="ShowCoverTitle" Text="Show cover art" FontSize="14" />
+                    <TextBlock x:Name="ShowCoverDesc" Text="Display album art inside the taskbar widget." FontSize="12" Opacity="0.65" TextWrapping="Wrap" />
+                </StackPanel>
+            </ui:CardControl.Header>
+            <ui:ToggleSwitch x:Name="ShowCoverToggle" Checked="ShowCoverToggle_Toggled" Unchecked="ShowCoverToggle_Toggled" />
+        </ui:CardControl>
+
+        <!-- Style & Color Section -->
+        <TextBlock
+            x:Name="StyleHeader"
+            Text="Style &amp; Color"
+            FontSize="14"
+            FontWeight="SemiBold"
+            Margin="0,18,0,8" />
+
+        <ui:CardControl Icon="{ui:SymbolIcon DarkTheme24}" Margin="0,0,0,4">
+            <ui:CardControl.Header>
+                <StackPanel>
+                    <TextBlock x:Name="OpacityTitle" Text="Background opacity" FontSize="14" />
+                    <TextBlock x:Name="OpacityDesc" Text="Intensity of the resting background capsule on the taskbar widget." FontSize="12" Opacity="0.65" TextWrapping="Wrap" />
+                </StackPanel>
+            </ui:CardControl.Header>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Slider
+                    x:Name="OpacitySlider"
+                    Width="148"
+                    Minimum="0"
+                    Maximum="100"
+                    TickFrequency="5"
+                    IsSnapToTickEnabled="True"
+                    SmallChange="5"
+                    LargeChange="10"
+                    VerticalAlignment="Center"
+                    ValueChanged="OpacitySlider_ValueChanged" />
+                <TextBlock
+                    x:Name="OpacityValueText"
+                    Text="%0"
+                    Width="42"
+                    TextAlignment="Right"
+                    FontSize="12.5"
+                    FontWeight="Medium"
+                    Opacity="0.85"
+                    Margin="8,0,0,0"
+                    VerticalAlignment="Center" />
+            </StackPanel>
+        </ui:CardControl>
+
+        <ui:CardControl Icon="{ui:SymbolIcon Color24}" Margin="0,0,0,4">
+            <ui:CardControl.Header>
+                <StackPanel>
+                    <TextBlock x:Name="AccentColorTitle" Text="Accent color" FontSize="14" />
+                    <TextBlock x:Name="AccentColorDesc" Text="Choose the accent color for hover borders, volume bar, and flyout." FontSize="12" Opacity="0.65" TextWrapping="Wrap" />
+                </StackPanel>
+            </ui:CardControl.Header>
+            <ComboBox x:Name="AccentSourceCombo" MinWidth="156" SelectionChanged="AccentSourceCombo_SelectionChanged">
+                <ComboBoxItem x:Name="AccentCoverItem" Content="From cover" Tag="cover" />
+                <ComboBoxItem x:Name="AccentWindowsItem" Content="Windows" Tag="windows" />
+                <ComboBoxItem x:Name="AccentCustomItem" Content="Custom" Tag="custom" />
+            </ComboBox>
+        </ui:CardControl>
+
+        <ui:Card x:Name="AccentSwatchesCard" Padding="18,12" Margin="0,0,0,4" Visibility="Collapsed">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock
+                    x:Name="AccentPresetsLabel"
+                    Grid.Column="0"
+                    Text="Preset colors"
+                    FontSize="12.5"
+                    Opacity="0.72"
+                    VerticalAlignment="Center"
+                    Margin="0,0,16,0" />
+                <WrapPanel x:Name="AccentSwatchesPanel" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <ui:Button Tag="#0078D7" Background="#0078D7" MouseOverBackground="#0078D7" PressedBackground="#0078D7" Width="28" Height="28" Margin="4,0" CornerRadius="14" Padding="0" Click="AccentSwatch_Click" ToolTip="#0078D7" />
+                    <ui:Button Tag="#7C3AED" Background="#7C3AED" MouseOverBackground="#7C3AED" PressedBackground="#7C3AED" Width="28" Height="28" Margin="4,0" CornerRadius="14" Padding="0" Click="AccentSwatch_Click" ToolTip="#7C3AED" />
+                    <ui:Button Tag="#EC4899" Background="#EC4899" MouseOverBackground="#EC4899" PressedBackground="#EC4899" Width="28" Height="28" Margin="4,0" CornerRadius="14" Padding="0" Click="AccentSwatch_Click" ToolTip="#EC4899" />
+                    <ui:Button Tag="#EF4444" Background="#EF4444" MouseOverBackground="#EF4444" PressedBackground="#EF4444" Width="28" Height="28" Margin="4,0" CornerRadius="14" Padding="0" Click="AccentSwatch_Click" ToolTip="#EF4444" />
+                    <ui:Button Tag="#F97316" Background="#F97316" MouseOverBackground="#F97316" PressedBackground="#F97316" Width="28" Height="28" Margin="4,0" CornerRadius="14" Padding="0" Click="AccentSwatch_Click" ToolTip="#F97316" />
+                    <ui:Button Tag="#EAB308" Background="#EAB308" MouseOverBackground="#EAB308" PressedBackground="#EAB308" Width="28" Height="28" Margin="4,0" CornerRadius="14" Padding="0" Click="AccentSwatch_Click" ToolTip="#EAB308" />
+                    <ui:Button Tag="#22C55E" Background="#22C55E" MouseOverBackground="#22C55E" PressedBackground="#22C55E" Width="28" Height="28" Margin="4,0" CornerRadius="14" Padding="0" Click="AccentSwatch_Click" ToolTip="#22C55E" />
+                    <ui:Button Tag="#14B8A6" Background="#14B8A6" MouseOverBackground="#14B8A6" PressedBackground="#14B8A6" Width="28" Height="28" Margin="4,0" CornerRadius="14" Padding="0" Click="AccentSwatch_Click" ToolTip="#14B8A6" />
+                </WrapPanel>
+            </Grid>
+        </ui:Card>
+    </StackPanel>
+</Page>

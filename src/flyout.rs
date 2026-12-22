@@ -1,7 +1,7 @@
 use crate::renderer::{
-    draw_flyout, flyout_cover_rect, flyout_lyric_row_rect, flyout_next_rect, flyout_play_rect,
-    flyout_prev_rect, flyout_progress_hit_rect, point_in_rect, FlyoutDrawParams, LayeredSurface,
-    MarqueeState, RenderContext,
+    draw_flyout, flyout_cover_rect, flyout_lyric_row_rect, flyout_mute_rect, flyout_next_rect,
+    flyout_play_rect, flyout_prev_rect, flyout_progress_hit_rect, point_in_rect,
+    FlyoutDrawParams, LayeredSurface, MarqueeState, RenderContext,
 };
 use crate::state::to_wide_null;
 use std::ffi::c_void;
@@ -14,6 +14,7 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, FindWindowW, GetWindowRect, LoadCursorW, RegisterClassW,
     SetForegroundWindow, ShowWindow, IDC_ARROW, SW_HIDE, SW_SHOW, WNDCLASSW, WS_EX_LAYERED,
@@ -23,6 +24,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 pub const FLYOUT_WIDTH_DIP: f32 = 364.0;
 pub const FLYOUT_HEIGHT_DIP: f32 = 182.0;
 pub const FLYOUT_HEIGHT_LYRICS_DIP: f32 = 318.0;
+
+#[derive(Clone, Copy, Debug)]
+pub enum FlyoutDrag {
+    Progress(f32),
+}
 
 #[repr(C)]
 struct AccentPolicy {
@@ -65,6 +71,10 @@ pub struct FlyoutWindow {
     pub press_next: bool,
     pub hover_lyric: Option<usize>,
     pub press_lyric: Option<(usize, i64)>,
+    pub hover_mute: bool,
+    pub press_mute: bool,
+    pub volume_muted: bool,
+    pub drag: Option<FlyoutDrag>,
     pub title_marquee: MarqueeState,
     pub keep_open_preview: bool,
 }
@@ -145,6 +155,10 @@ impl FlyoutWindow {
                 press_next: false,
                 hover_lyric: None,
                 press_lyric: None,
+                hover_mute: false,
+                press_mute: false,
+                volume_muted: false,
+                drag: None,
                 title_marquee: MarqueeState::default(),
                 keep_open_preview,
             })
@@ -167,11 +181,10 @@ impl FlyoutWindow {
         &mut self,
         ctx: &RenderContext,
         cover_bytes: Option<&[u8]>,
+        tray: HWND,
         anchor_client_x: i32,
         has_lyrics_strip: bool,
     ) {
-        let tray = unsafe { FindWindowW(PCWSTR(to_wide_null("Shell_TrayWnd").as_ptr()), PCWSTR::null()) }
-            .unwrap_or_default();
         if tray.0.is_null() {
             return;
         }
@@ -209,11 +222,12 @@ impl FlyoutWindow {
         &mut self,
         ctx: &RenderContext,
         cover_bytes: Option<&[u8]>,
+        tray: HWND,
         anchor_client_x: i32,
         has_lyrics_strip: bool,
         animate: bool,
     ) {
-        self.update_position(ctx, cover_bytes, anchor_client_x, has_lyrics_strip);
+        self.update_position(ctx, cover_bytes, tray, anchor_client_x, has_lyrics_strip);
         enable_blur_behind(self.hwnd);
         self.visible = true;
         self.open_anim_start = if animate { Some(Instant::now()) } else { None };
@@ -224,6 +238,7 @@ impl FlyoutWindow {
     }
 
     pub fn hide(&mut self) {
+        self.cancel_drag();
         self.visible = false;
         self.open_anim_start = None;
         self.lyric_anim = None;
@@ -237,8 +252,33 @@ impl FlyoutWindow {
         self.press_next = false;
         self.hover_lyric = None;
         self.press_lyric = None;
+        self.hover_mute = false;
+        self.press_mute = false;
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
+    }
+
+    pub fn start_drag(&mut self, drag: FlyoutDrag) {
+        self.drag = Some(drag);
+        unsafe {
+            SetCapture(self.hwnd);
+        }
+    }
+
+    pub fn cancel_drag(&mut self) {
+        self.drag = None;
+        unsafe {
+            if GetCapture() == self.hwnd {
+                let _ = ReleaseCapture();
+            }
+        }
+    }
+
+    pub fn dragging_progress(&self) -> Option<f32> {
+        match self.drag {
+            Some(FlyoutDrag::Progress(r)) => Some(r.clamp(0.0, 1.0)),
+            _ => None,
         }
     }
 
@@ -265,13 +305,18 @@ impl FlyoutWindow {
         is_light: bool,
         accent_rgb: Option<(f32, f32, f32)>,
         flyout_lyrics: Option<[&str; 5]>,
+        reduced_motion: bool,
+        high_contrast: bool,
     ) -> bool {
         if !self.visible {
             return false;
         }
 
         let mut lyric_anim_active = false;
-        let lyric_transition = if let Some((start, dir)) = self.lyric_anim {
+        let lyric_transition = if reduced_motion {
+            self.lyric_anim = None;
+            None
+        } else if let Some((start, dir)) = self.lyric_anim {
             let t = (start.elapsed().as_secs_f32() / 0.30).clamp(0.0, 1.0);
             if t < 1.0 {
                 lyric_anim_active = true;
@@ -284,6 +329,12 @@ impl FlyoutWindow {
             None
         };
 
+        let dragging_progress = self.dragging_progress();
+        let effective_pos_ms = match dragging_progress {
+            Some(r) if dur_ms > 0 => (dur_ms as f64 * r as f64).round() as i64,
+            _ => pos_ms,
+        };
+
         let mut anim = draw_flyout(
             ctx,
             &self.surface,
@@ -294,8 +345,9 @@ impl FlyoutWindow {
                 artist,
                 album,
                 is_playing,
-                pos_ms,
+                pos_ms: effective_pos_ms,
                 dur_ms,
+                dragging_progress,
                 hover_progress: self.hover_progress,
                 hover_prev: self.hover_prev,
                 press_prev: self.press_prev,
@@ -303,6 +355,9 @@ impl FlyoutWindow {
                 press_play: self.press_play,
                 hover_next: self.hover_next,
                 press_next: self.press_next,
+                volume_muted: self.volume_muted,
+                hover_mute: self.hover_mute,
+                press_mute: self.press_mute,
                 title_marquee: &mut self.title_marquee,
                 is_light,
                 accent_rgb,
@@ -310,13 +365,17 @@ impl FlyoutWindow {
                 lyric_transition,
                 hover_lyric: self.hover_lyric,
                 press_lyric: self.press_lyric.map(|(slot, _)| slot),
+                reduced_motion,
+                high_contrast,
             },
         );
         anim |= lyric_anim_active;
 
         let mut y_offset = 0i32;
         let mut alpha = 255u8;
-        if let Some(start) = self.open_anim_start {
+        if reduced_motion {
+            self.open_anim_start = None;
+        } else if let Some(start) = self.open_anim_start {
             let t = (start.elapsed().as_secs_f32() / 0.16).clamp(0.0, 1.0);
             let ease = 1.0 - (1.0 - t).powi(3);
             y_offset = ((1.0 - ease) * 12.0 * self.scale).round() as i32;
@@ -364,12 +423,14 @@ impl FlyoutWindow {
         let hprev = point_in_rect(x_dip, y_dip, flyout_prev_rect(FLYOUT_WIDTH_DIP));
         let hplay = point_in_rect(x_dip, y_dip, flyout_play_rect(FLYOUT_WIDTH_DIP));
         let hnext = point_in_rect(x_dip, y_dip, flyout_next_rect(FLYOUT_WIDTH_DIP));
+        let hmute = point_in_rect(x_dip, y_dip, flyout_mute_rect());
         let hlyric = self.hit_lyric_slot(x_dip, y_dip, lyric_targets);
 
         let changed = hp != self.hover_progress
             || hprev != self.hover_prev
             || hplay != self.hover_play
             || hnext != self.hover_next
+            || hmute != self.hover_mute
             || hlyric != self.hover_lyric;
 
         self.hover_progress = hp;
@@ -377,6 +438,7 @@ impl FlyoutWindow {
         self.hover_prev = hprev;
         self.hover_play = hplay;
         self.hover_next = hnext;
+        self.hover_mute = hmute;
         self.hover_lyric = hlyric;
         changed
     }
@@ -387,7 +449,9 @@ impl FlyoutWindow {
             || self.hover_prev
             || self.hover_play
             || self.hover_next
+            || self.hover_mute
             || self.hover_lyric.is_some()
+            || self.drag.is_some()
     }
 
     pub fn clear_hover(&mut self) -> bool {
@@ -398,6 +462,8 @@ impl FlyoutWindow {
             || self.press_play
             || self.hover_next
             || self.press_next
+            || self.hover_mute
+            || self.press_mute
             || self.hover_lyric.is_some()
             || self.press_lyric.is_some();
         self.hover_progress = false;
@@ -408,6 +474,8 @@ impl FlyoutWindow {
         self.press_play = false;
         self.hover_next = false;
         self.press_next = false;
+        self.hover_mute = false;
+        self.press_mute = false;
         self.hover_lyric = None;
         self.press_lyric = None;
         changed
@@ -420,10 +488,19 @@ impl FlyoutWindow {
     pub fn hit_progress(x_dip: f32, y_dip: f32) -> Option<f32> {
         let r = flyout_progress_hit_rect(FLYOUT_WIDTH_DIP);
         if point_in_rect(x_dip, y_dip, r) {
-            Some(((x_dip - r.left) / (r.right - r.left)).clamp(0.0, 1.0))
+            Some(Self::progress_ratio_at(x_dip))
         } else {
             None
         }
+    }
+
+    pub fn hit_mute(x_dip: f32, y_dip: f32) -> bool {
+        point_in_rect(x_dip, y_dip, flyout_mute_rect())
+    }
+
+    pub fn progress_ratio_at(x_dip: f32) -> f32 {
+        let r = flyout_progress_hit_rect(FLYOUT_WIDTH_DIP);
+        ((x_dip - r.left) / (r.right - r.left)).clamp(0.0, 1.0)
     }
 }
 

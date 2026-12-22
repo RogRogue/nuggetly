@@ -43,6 +43,7 @@ public partial class App : Application
 
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
+        System.Diagnostics.Debug.WriteLine($"[NuggetlySettings] Unhandled UI exception: {e.Exception}");
         e.Handled = true;
     }
 }

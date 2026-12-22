@@ -1,5 +1,8 @@
 use crate::i18n;
-use crate::settings::{display_app_name, AppLanguage, FilterMode, WidgetPosition};
+use crate::settings::{
+    colorref_to_hex, display_app_name, parse_hex_color_to_colorref, AccentSource, AppLanguage,
+    CompactTaskbarMode, FilterMode, TaskbarTarget, WidgetPosition,
+};
 use crate::state::{to_wide_null, WM_APP_WEBVIEW_MSG};
 use crate::updater::{self, UpdateErrorKind, UpdateStatus};
 use serde::Deserialize;
@@ -23,6 +26,7 @@ const SETTINGS_EXE_NAME: &str = "nuggetly-settings.exe";
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SettingsTab {
     General,
+    Appearance,
     Media,
     About,
 }
@@ -31,6 +35,7 @@ impl SettingsTab {
     fn as_str(self) -> &'static str {
         match self {
             SettingsTab::General => "general",
+            SettingsTab::Appearance => "appearance",
             SettingsTab::Media => "media",
             SettingsTab::About => "about",
         }
@@ -39,6 +44,7 @@ impl SettingsTab {
     fn from_str(s: &str) -> Option<Self> {
         match s {
             "general" => Some(SettingsTab::General),
+            "appearance" => Some(SettingsTab::Appearance),
             "media" => Some(SettingsTab::Media),
             "about" => Some(SettingsTab::About),
             _ => None,
@@ -53,7 +59,15 @@ pub enum SettingsAction {
     SelectTab(SettingsTab),
     ToggleLyrics,
     ToggleControls,
+    ToggleShowCover,
+    SetBackgroundOpacity(u32),
+    SetAccentSource(AccentSource),
+    SetAccentColor(u32),
     SetPosition(WidgetPosition),
+    SetTaskbarTarget(TaskbarTarget),
+    SetCompactTaskbar(CompactTaskbarMode),
+    ToggleCompactSingleLine,
+    ToggleHideFullscreen,
     SetLanguage(AppLanguage),
     ToggleStartup,
     ToggleFilterEnabled,
@@ -63,6 +77,7 @@ pub enum SettingsAction {
     RemoveFilterApp(String),
     CheckForUpdates,
     InstallUpdate,
+    ResetSettings,
     Refresh,
     Exit,
 }
@@ -73,8 +88,12 @@ struct JsMessage {
     kind: String,
     tab: Option<String>,
     position: Option<String>,
+    target: Option<String>,
     language: Option<String>,
     mode: Option<String>,
+    source: Option<String>,
+    color: Option<String>,
+    value: Option<i64>,
     token: Option<String>,
     text: Option<String>,
 }
@@ -87,11 +106,34 @@ pub fn parse_js_action(raw: &str) -> Option<SettingsAction> {
         "setTab" => SettingsTab::from_str(msg.tab.as_deref()?).map(SettingsAction::SelectTab),
         "toggleLyrics" => Some(SettingsAction::ToggleLyrics),
         "toggleControls" => Some(SettingsAction::ToggleControls),
+        "toggleShowCover" => Some(SettingsAction::ToggleShowCover),
+        "setBackgroundOpacity" => match msg.value {
+            Some(v) if (0..=100).contains(&v) => Some(SettingsAction::SetBackgroundOpacity(v as u32)),
+            _ => None,
+        },
+        "setAccentSource" => AccentSource::from_str(msg.source.as_deref()?).map(SettingsAction::SetAccentSource),
+        "setAccentColor" => {
+            parse_hex_color_to_colorref(msg.color.as_deref()?).map(SettingsAction::SetAccentColor)
+        }
         "setPosition" => match msg.position.as_deref()? {
             "left" => Some(SettingsAction::SetPosition(WidgetPosition::Left)),
             "right" => Some(SettingsAction::SetPosition(WidgetPosition::Right)),
             _ => None,
         },
+        "setTaskbarTarget" => match msg.target.as_deref()? {
+            "primary" => Some(SettingsAction::SetTaskbarTarget(TaskbarTarget::Primary)),
+            "secondary" => Some(SettingsAction::SetTaskbarTarget(TaskbarTarget::Secondary)),
+            "all" => Some(SettingsAction::SetTaskbarTarget(TaskbarTarget::All)),
+            _ => None,
+        },
+        "setCompactTaskbar" => match msg.mode.as_deref()? {
+            "auto" => Some(SettingsAction::SetCompactTaskbar(CompactTaskbarMode::Auto)),
+            "always" => Some(SettingsAction::SetCompactTaskbar(CompactTaskbarMode::Always)),
+            "never" => Some(SettingsAction::SetCompactTaskbar(CompactTaskbarMode::Never)),
+            _ => None,
+        },
+        "toggleCompactSingleLine" => Some(SettingsAction::ToggleCompactSingleLine),
+        "toggleHideFullscreen" => Some(SettingsAction::ToggleHideFullscreen),
         "setLanguage" => match msg.language.as_deref()? {
             "auto" => Some(SettingsAction::SetLanguage(AppLanguage::Auto)),
             "tr" => Some(SettingsAction::SetLanguage(AppLanguage::Tr)),
@@ -119,16 +161,64 @@ pub fn parse_js_action(raw: &str) -> Option<SettingsAction> {
             .map(SettingsAction::RemoveFilterApp),
         "checkForUpdates" => Some(SettingsAction::CheckForUpdates),
         "installUpdate" => Some(SettingsAction::InstallUpdate),
+        "resetSettings" => Some(SettingsAction::ResetSettings),
         "refresh" => Some(SettingsAction::Refresh),
         "exit" => Some(SettingsAction::Exit),
         _ => None,
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct TaskbarStatusSnapshot {
+    pub tray_height_dip: u32,
+    pub small_detected: bool,
+    pub compact_active: bool,
+    pub widget_count: usize,
+}
+
+pub fn format_taskbar_status_text(status: TaskbarStatusSnapshot, s: &i18n::Strings) -> String {
+    if status.widget_count == 0 {
+        return s.taskbar_status_none.to_string();
+    }
+    let size_label = if status.small_detected {
+        s.taskbar_status_small
+    } else {
+        s.taskbar_status_normal
+    };
+    let compact_label = if status.compact_active {
+        s.taskbar_status_compact_on
+    } else {
+        s.taskbar_status_compact_off
+    };
+    let monitor_label = if status.widget_count == 1 {
+        s.taskbar_status_monitor
+    } else {
+        s.taskbar_status_monitors
+    };
+    format!(
+        "{}: {} px ({}) · {} · {} {}",
+        s.taskbar_status_prefix,
+        status.tray_height_dip,
+        size_label,
+        compact_label,
+        status.widget_count,
+        monitor_label
+    )
+}
+
 pub struct SettingsDrawParams<'a> {
     pub show_lyrics: bool,
     pub show_controls: bool,
+    pub show_cover: bool,
+    pub background_opacity: u32,
+    pub accent_source: AccentSource,
+    pub custom_accent_color: u32,
     pub position: WidgetPosition,
+    pub taskbar_target: TaskbarTarget,
+    pub compact_taskbar: CompactTaskbarMode,
+    pub compact_single_line: bool,
+    pub hide_fullscreen: bool,
+    pub taskbar_status: TaskbarStatusSnapshot,
     pub language: AppLanguage,
     pub startup: bool,
     pub filter_enabled: bool,
@@ -365,19 +455,52 @@ impl SettingsWindow {
         for (k, v) in [
             ("show_lyrics", s.show_lyrics),
             ("show_controls", s.show_controls),
+            ("show_cover", s.show_cover),
+            ("show_cover_desc", s.show_cover_desc),
+            ("background_opacity", s.background_opacity),
+            ("background_opacity_desc", s.background_opacity_desc),
+            ("accent_color", s.accent_color),
+            ("accent_color_desc", s.accent_color_desc),
+            ("accent_from_cover", s.accent_from_cover),
+            ("accent_windows", s.accent_windows),
+            ("accent_custom", s.accent_custom),
+            ("reset_settings", s.reset_settings),
+            ("reset_settings_desc", s.reset_settings_desc),
+            ("reset_btn", s.reset_btn),
+            ("reset_confirm_title", s.reset_confirm_title),
+            ("reset_confirm_msg", s.reset_confirm_msg),
             ("controls_desc", s.controls_desc),
             ("position", s.position),
             ("pos_left", s.pos_left),
             ("pos_right", s.pos_right),
+            ("taskbar_target", s.taskbar_target),
+            ("taskbar_target_desc", s.taskbar_target_desc),
+            ("target_primary", s.target_primary),
+            ("target_secondary", s.target_secondary),
+            ("target_all", s.target_all),
+            ("compact_taskbar", s.compact_taskbar),
+            ("compact_taskbar_desc", s.compact_taskbar_desc),
+            ("compact_auto", s.compact_auto),
+            ("compact_always", s.compact_always),
+            ("compact_never", s.compact_never),
+            ("compact_single_line", s.compact_single_line),
+            ("compact_single_line_desc", s.compact_single_line_desc),
+            ("hide_fullscreen", s.hide_fullscreen),
+            ("hide_fullscreen_desc", s.hide_fullscreen_desc),
             ("start_with_windows", s.start_with_windows),
             ("refresh_position", s.refresh_position),
             ("exit", s.exit),
             ("nav_general", s.nav_general),
+            ("nav_appearance", s.nav_appearance),
             ("nav_media", s.nav_media),
             ("nav_about", s.nav_about),
             ("state_on", s.state_on),
             ("state_off", s.state_off),
             ("section_appearance", s.section_appearance),
+            ("section_taskbar", s.section_taskbar),
+            ("section_content", s.section_content),
+            ("section_style", s.section_style),
+            ("accent_presets", s.accent_presets),
             ("section_behavior", s.section_behavior),
             ("preview_lyrics_on", s.preview_lyrics_on),
             ("preview_lyrics_off", s.preview_lyrics_off),
@@ -435,6 +558,7 @@ impl SettingsWindow {
             strings_map.insert(k.to_string(), Value::String(v.to_string()));
         }
 
+        let status_text = format_taskbar_status_text(p.taskbar_status, s);
         let payload = json!({
             "type": "state",
             "tab": self.active_tab.as_str(),
@@ -442,7 +566,30 @@ impl SettingsWindow {
             "version": env!("CARGO_PKG_VERSION"),
             "showLyrics": p.show_lyrics,
             "showControls": p.show_controls,
+            "showCover": p.show_cover,
+            "backgroundOpacity": p.background_opacity.min(100),
+            "accentSource": p.accent_source.as_str(),
+            "accentColor": colorref_to_hex(p.custom_accent_color),
             "position": match p.position { WidgetPosition::Left => "left", WidgetPosition::Right => "right" },
+            "taskbarTarget": match p.taskbar_target {
+                TaskbarTarget::Primary => "primary",
+                TaskbarTarget::Secondary => "secondary",
+                TaskbarTarget::All => "all",
+            },
+            "compactTaskbar": match p.compact_taskbar {
+                CompactTaskbarMode::Auto => "auto",
+                CompactTaskbarMode::Always => "always",
+                CompactTaskbarMode::Never => "never",
+            },
+            "compactSingleLine": p.compact_single_line,
+            "hideFullscreen": p.hide_fullscreen,
+            "taskbarStatus": {
+                "trayHeightDip": p.taskbar_status.tray_height_dip,
+                "smallDetected": p.taskbar_status.small_detected,
+                "compactActive": p.taskbar_status.compact_active,
+                "widgetCount": p.taskbar_status.widget_count,
+            },
+            "taskbarStatusText": status_text,
             "language": match p.language { AppLanguage::Auto => "auto", AppLanguage::Tr => "tr", AppLanguage::En => "en" },
             "startup": p.startup,
             "filterEnabled": p.filter_enabled,
@@ -544,8 +691,86 @@ mod tests {
             Some(SettingsAction::SelectTab(SettingsTab::Media))
         );
         assert_eq!(
+            parse_js_action(r#"{"type":"setTab","tab":"appearance"}"#),
+            Some(SettingsAction::SelectTab(SettingsTab::Appearance))
+        );
+        assert_eq!(
             parse_js_action(r#"{"type":"setPosition","position":"right"}"#),
             Some(SettingsAction::SetPosition(WidgetPosition::Right))
+        );
+        assert_eq!(
+            parse_js_action(r#"{"type":"setTaskbarTarget","target":"secondary"}"#),
+            Some(SettingsAction::SetTaskbarTarget(TaskbarTarget::Secondary))
+        );
+        assert_eq!(
+            parse_js_action(r#"{"type":"setTaskbarTarget","target":"all"}"#),
+            Some(SettingsAction::SetTaskbarTarget(TaskbarTarget::All))
+        );
+        assert_eq!(
+            parse_js_action(r#"{"type":"setTaskbarTarget","target":"primary"}"#),
+            Some(SettingsAction::SetTaskbarTarget(TaskbarTarget::Primary))
+        );
+        assert_eq!(parse_js_action(r#"{"type":"setTaskbarTarget","target":"bogus"}"#), None);
+        assert_eq!(parse_js_action(r#"{"type":"setCompactTaskbar","mode":"always"}"#),
+            Some(SettingsAction::SetCompactTaskbar(CompactTaskbarMode::Always))
+        );
+        assert_eq!(
+            parse_js_action(r#"{"type":"setCompactTaskbar","mode":"never"}"#),
+            Some(SettingsAction::SetCompactTaskbar(CompactTaskbarMode::Never))
+        );
+        assert_eq!(
+            parse_js_action(r#"{"type":"setCompactTaskbar","mode":"auto"}"#),
+            Some(SettingsAction::SetCompactTaskbar(CompactTaskbarMode::Auto))
+        );
+        assert_eq!(parse_js_action(r#"{"type":"setCompactTaskbar","mode":"bogus"}"#), None);
+        assert_eq!(
+            parse_js_action(r#"{"type":"toggleCompactSingleLine"}"#),
+            Some(SettingsAction::ToggleCompactSingleLine)
+        );
+        assert_eq!(
+            parse_js_action(r#"{"type":"toggleHideFullscreen"}"#),
+            Some(SettingsAction::ToggleHideFullscreen)
+        );
+        assert_eq!(
+            parse_js_action(r#"{"type":"toggleShowCover"}"#),
+            Some(SettingsAction::ToggleShowCover)
+        );
+        assert_eq!(
+            parse_js_action(r#"{"type":"setBackgroundOpacity","value":0}"#),
+            Some(SettingsAction::SetBackgroundOpacity(0))
+        );
+        assert_eq!(
+            parse_js_action(r#"{"type":"setBackgroundOpacity","value":55}"#),
+            Some(SettingsAction::SetBackgroundOpacity(55))
+        );
+        assert_eq!(
+            parse_js_action(r#"{"type":"setBackgroundOpacity","value":100}"#),
+            Some(SettingsAction::SetBackgroundOpacity(100))
+        );
+        assert_eq!(parse_js_action(r#"{"type":"setBackgroundOpacity","value":-1}"#), None);
+        assert_eq!(parse_js_action(r#"{"type":"setBackgroundOpacity","value":101}"#), None);
+        assert_eq!(parse_js_action(r#"{"type":"setBackgroundOpacity"}"#), None);
+        assert_eq!(
+            parse_js_action(r#"{"type":"setAccentSource","source":"cover"}"#),
+            Some(SettingsAction::SetAccentSource(AccentSource::Cover))
+        );
+        assert_eq!(
+            parse_js_action(r#"{"type":"setAccentSource","source":"windows"}"#),
+            Some(SettingsAction::SetAccentSource(AccentSource::Windows))
+        );
+        assert_eq!(
+            parse_js_action(r#"{"type":"setAccentSource","source":"custom"}"#),
+            Some(SettingsAction::SetAccentSource(AccentSource::Custom))
+        );
+        assert_eq!(parse_js_action(r#"{"type":"setAccentSource","source":"bogus"}"#), None);
+        assert_eq!(
+            parse_js_action(r##"{"type":"setAccentColor","color":"#14B8A6"}"##),
+            Some(SettingsAction::SetAccentColor(0x00A6_B814))
+        );
+        assert_eq!(parse_js_action(r#"{"type":"setAccentColor","color":"invalid"}"#), None);
+        assert_eq!(
+            parse_js_action(r#"{"type":"resetSettings"}"#),
+            Some(SettingsAction::ResetSettings)
         );
         assert_eq!(
             parse_js_action(r#"{"type":"setLanguage","language":"tr"}"#),

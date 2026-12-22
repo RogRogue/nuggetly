@@ -27,7 +27,7 @@ public partial class AboutPage : Page
         var isTr = state.Language == "tr" || state.S("nav_general", "General") == "Genel";
 
         PageTitle.Text = state.S("nav_about", "About");
-        VersionBadge.Text = $"v{state.Version}";
+        VersionBadge.Text = string.IsNullOrWhiteSpace(state.Version) ? string.Empty : $"v{state.Version}";
         AboutSubtitle.Text = state.S("about_subtitle", "Lightweight Windows 11 taskbar media widget");
         UpdatesHeader.Text = state.S("section_updates", "Updates");
 

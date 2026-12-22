@@ -22,6 +22,7 @@ pub struct TrackInfo {
     pub last_updated: Instant,
     pub thumbnail_bytes: Option<Arc<Vec<u8>>>,
     pub is_active: bool,
+    pub source_app_token: String,
 }
 
 impl TrackInfo {
@@ -36,6 +37,7 @@ impl TrackInfo {
             last_updated: Instant::now(),
             thumbnail_bytes: None,
             is_active: false,
+            source_app_token: String::new(),
         }
     }
 
@@ -94,6 +96,7 @@ pub enum AppEvent {
     },
     UpdateReadyToRestart {
         exe_path: std::path::PathBuf,
+        args: Vec<String>,
     },
 }
 

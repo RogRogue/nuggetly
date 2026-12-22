@@ -63,6 +63,11 @@
                     Icon="{ui:SymbolIcon Settings24}"
                     TargetPageType="{x:Type pages:GeneralPage}" />
                 <ui:NavigationViewItem
+                    x:Name="NavAppearance"
+                    Content="Appearance"
+                    Icon="{ui:SymbolIcon Color24}"
+                    TargetPageType="{x:Type pages:AppearancePage}" />
+                <ui:NavigationViewItem
                     x:Name="NavMedia"
                     Content="Media Sources"
                     Icon="{ui:SymbolIcon MusicNote224}"
@@ -79,17 +84,17 @@
                     x:Name="NavUpdate"
                     Content="Check for updates"
                     Icon="{ui:SymbolIcon ArrowDownload24}"
-                    PreviewMouseLeftButtonDown="NavUpdate_PreviewMouseLeftButtonDown" />
+                    Click="NavUpdate_Click" />
                 <ui:NavigationViewItem
                     x:Name="NavRefresh"
                     Content="Refresh position"
                     Icon="{ui:SymbolIcon ArrowSync24}"
-                    PreviewMouseLeftButtonDown="NavRefresh_PreviewMouseLeftButtonDown" />
+                    Click="NavRefresh_Click" />
                 <ui:NavigationViewItem
                     x:Name="NavExit"
                     Content="Exit"
                     Icon="{ui:SymbolIcon Power24}"
-                    PreviewMouseLeftButtonDown="NavExit_PreviewMouseLeftButtonDown" />
+                    Click="NavExit_Click" />
             </ui:NavigationView.FooterMenuItems>
         </ui:NavigationView>
 

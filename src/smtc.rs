@@ -27,13 +27,64 @@ pub enum SmtcCommand {
     SkipNext,
     SkipPrevious,
     SeekMs(i64),
-    FocusSpotify,
+    FocusActiveApp,
     Refresh,
     UpdateFilter {
         enabled: bool,
         mode: FilterMode,
         apps: Vec<String>,
     },
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ProcessSnapshot {
+    spotify_running: bool,
+    chromium_running: bool,
+}
+
+impl ProcessSnapshot {
+    fn capture() -> Self {
+        let mut spotify_running = false;
+        let mut chromium_running = false;
+        unsafe {
+            let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+                return Self {
+                    spotify_running: true,
+                    chromium_running: false,
+                };
+            };
+            let mut entry = PROCESSENTRY32W {
+                dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+                ..Default::default()
+            };
+            if Process32FirstW(snap, &mut entry).is_ok() {
+                loop {
+                    let len = entry
+                        .szExeFile
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(entry.szExeFile.len());
+                    let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+                    if name.eq_ignore_ascii_case("Spotify.exe") {
+                        spotify_running = true;
+                    } else if name.eq_ignore_ascii_case("chromium.exe") {
+                        chromium_running = true;
+                    }
+                    if spotify_running && chromium_running {
+                        break;
+                    }
+                    if Process32NextW(snap, &mut entry).is_err() {
+                        break;
+                    }
+                }
+            }
+            let _ = windows::Win32::Foundation::CloseHandle(snap);
+        }
+        Self {
+            spotify_running,
+            chromium_running,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -60,6 +111,8 @@ struct SessionTracker {
     last_dur_ms: i64,
     last_is_playing: bool,
     last_active: bool,
+    attached_as_spotify_cef: bool,
+    last_source_token: String,
     filter_enabled: bool,
     filter_mode: FilterMode,
     filter_apps: Vec<String>,
@@ -91,6 +144,8 @@ impl SessionTracker {
         }
         self.last_track_sig.clear();
         self.cached_thumb = None;
+        self.attached_as_spotify_cef = false;
+        self.last_source_token.clear();
     }
 
     fn session_is_playing(s: &GlobalSystemMediaTransportControlsSession) -> bool {
@@ -100,22 +155,20 @@ impl SessionTracker {
             .unwrap_or(false)
     }
 
-    fn is_desktop_spotify_aumid(aumid: &str) -> bool {
-        let lower = aumid.trim().to_ascii_lowercase();
-        lower == "spotify.exe"
-            || lower.contains("spotifyab.spotifymusic")
-            || (lower.starts_with("chromium.") && !is_chromium_browser_running())
+    fn is_spotify_ghost_session(&self, raw_aumid: &str, snap: ProcessSnapshot) -> bool {
+        is_spotify_ghost(raw_aumid, self.attached_as_spotify_cef, snap.spotify_running)
     }
 
-    fn discover_sessions(&mut self) {
+    fn discover_sessions(&mut self, snap: ProcessSnapshot) {
         let mut tokens: Vec<String> = Vec::new();
         if let Ok(sessions) = self.manager.GetSessions() {
             if let Ok(count) = sessions.Size() {
                 for i in 0..count {
                     if let Ok(s) = sessions.GetAt(i) {
                         if let Ok(aumid) = s.SourceAppUserModelId() {
-                            let eff = effective_aumid(&aumid.to_string_lossy());
-                            let tok = settings::aumid_to_token(&eff);
+                            let raw = aumid.to_string_lossy();
+                            let eff = resolve_aumid(&raw, snap.spotify_running, snap.chromium_running);
+                            let tok = settings::aumid_to_token(eff);
                             if !tok.is_empty() && !tokens.contains(&tok) {
                                 tokens.push(tok);
                             }
@@ -132,7 +185,7 @@ impl SessionTracker {
         }
     }
 
-    fn find_best_session(&self) -> Option<GlobalSystemMediaTransportControlsSession> {
+    fn find_best_session(&self, snap: ProcessSnapshot) -> Option<GlobalSystemMediaTransportControlsSession> {
         let sessions = self.manager.GetSessions().ok()?;
         let count = sessions.Size().ok()?;
         let mut allowed: Vec<(String, GlobalSystemMediaTransportControlsSession)> = Vec::new();
@@ -140,9 +193,9 @@ impl SessionTracker {
             if let Ok(s) = sessions.GetAt(i) {
                 if let Ok(aumid) = s.SourceAppUserModelId() {
                     let aumid_s = aumid.to_string_lossy();
-                    let eff = effective_aumid(&aumid_s);
+                    let eff = resolve_aumid(&aumid_s, snap.spotify_running, snap.chromium_running);
                     if settings::matches_filter(
-                        &eff,
+                        eff,
                         self.filter_enabled,
                         self.filter_mode,
                         &self.filter_apps,
@@ -179,8 +232,8 @@ impl SessionTracker {
         Some(allowed.into_iter().next()?.1)
     }
 
-    fn attach_best(&mut self, cmd_tx: &Sender<SmtcCommand>) -> bool {
-        let candidate = self.find_best_session();
+    fn attach_best(&mut self, cmd_tx: &Sender<SmtcCommand>, snap: ProcessSnapshot) -> bool {
+        let candidate = self.find_best_session(snap);
         let same = match (&self.session, &candidate) {
             (Some(a), Some(b)) => {
                 let id_a = a.SourceAppUserModelId().map(|s| s.to_string_lossy()).unwrap_or_default();
@@ -198,6 +251,16 @@ impl SessionTracker {
         self.detach_session();
 
         if let Some(s) = candidate {
+            let raw_id = s
+                .SourceAppUserModelId()
+                .map(|id| id.to_string_lossy())
+                .unwrap_or_default();
+            self.attached_as_spotify_cef = raw_id.trim().to_ascii_lowercase().starts_with("chromium.")
+                && snap.spotify_running
+                && !snap.chromium_running;
+            let eff = resolve_aumid(&raw_id, snap.spotify_running, snap.chromium_running);
+            self.last_source_token = settings::aumid_to_token(eff);
+
             let tx1 = cmd_tx.clone();
             if let Ok(tok) = s.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
                 let _ = tx1.send(SmtcCommand::Refresh);
@@ -240,8 +303,9 @@ impl SessionTracker {
     }
 
     fn refresh(&mut self, cmd_tx: &Sender<SmtcCommand>) {
-        self.discover_sessions();
-        self.attach_best(cmd_tx);
+        let snap = ProcessSnapshot::capture();
+        self.discover_sessions(snap);
+        self.attach_best(cmd_tx, snap);
 
         let Some(session) = self.session.clone() else {
             self.emit_inactive();
@@ -253,10 +317,12 @@ impl SessionTracker {
             .SourceAppUserModelId()
             .map(|s| s.to_string_lossy())
             .unwrap_or_default();
-        if Self::is_desktop_spotify_aumid(&aumid) && !is_spotify_process_running() {
+        if self.is_spotify_ghost_session(&aumid, snap) {
             self.emit_inactive();
             return;
         }
+        let eff = resolve_aumid(&aumid, snap.spotify_running, snap.chromium_running);
+        self.last_source_token = settings::aumid_to_token(eff);
 
         let pb_info = match session.GetPlaybackInfo() {
             Ok(p) => p,
@@ -368,6 +434,7 @@ impl SessionTracker {
             last_updated: anchor_instant,
             thumbnail_bytes: self.cached_thumb.clone(),
             is_active: true,
+            source_app_token: self.last_source_token.clone(),
         };
 
         let _ = self.event_tx.send(AppEvent::TrackChanged(info));
@@ -423,6 +490,8 @@ pub fn start_smtc_service(
                 last_dur_ms: 0,
                 last_is_playing: false,
                 last_active: false,
+                attached_as_spotify_cef: false,
+                last_source_token: String::new(),
                 filter_enabled,
                 filter_mode,
                 filter_apps,
@@ -473,8 +542,8 @@ pub fn start_smtc_service(
                             tracker.notify_ui(crate::state::WM_APP_TIMELINE_UPDATED);
                         }
                     }
-                    Ok(SmtcCommand::FocusSpotify) => {
-                        focus_spotify_window();
+                    Ok(SmtcCommand::FocusActiveApp) => {
+                        focus_app_window(&tracker.last_source_token);
                     }
                     Ok(SmtcCommand::UpdateFilter { enabled, mode, apps }) => {
                         tracker.filter_enabled = enabled;
@@ -484,14 +553,17 @@ pub fn start_smtc_service(
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         // Light periodic liveness check for ghost desktop Spotify SMTC sessions
-                        let is_desktop_spotify = tracker
+                        let raw_aumid = tracker
                             .session
                             .as_ref()
                             .and_then(|s| s.SourceAppUserModelId().ok())
-                            .map(|id| SessionTracker::is_desktop_spotify_aumid(&id.to_string_lossy()))
-                            .unwrap_or(false);
-                        if tracker.last_active && is_desktop_spotify && !is_spotify_process_running() {
-                            tracker.emit_inactive();
+                            .map(|id| id.to_string_lossy())
+                            .unwrap_or_default();
+                        if tracker.last_active && !raw_aumid.is_empty() {
+                            let snap = ProcessSnapshot::capture();
+                            if tracker.is_spotify_ghost_session(&raw_aumid, snap) {
+                                tracker.emit_inactive();
+                            }
                         } else if !tracker.last_active {
                             tracker.refresh(&tx_for_callbacks);
                         }
@@ -535,45 +607,34 @@ fn current_filetime_100ns() -> i64 {
     }
 }
 
-pub fn is_spotify_process_running() -> bool {
-    unsafe {
-        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return true;
-        };
-        let mut entry = PROCESSENTRY32W {
-            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        let mut found = false;
-        if Process32FirstW(snap, &mut entry).is_ok() {
-            loop {
-                let len = entry
-                    .szExeFile
-                    .iter()
-                    .position(|&c| c == 0)
-                    .unwrap_or(entry.szExeFile.len());
-                let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
-                if name.eq_ignore_ascii_case("Spotify.exe") {
-                    found = true;
-                    break;
-                }
-                if Process32NextW(snap, &mut entry).is_err() {
-                    break;
-                }
+fn exe_name_for_token(token: &str) -> String {
+    match token.trim().to_ascii_lowercase().as_str() {
+        "" | "spotify" => "Spotify.exe".to_string(),
+        "chrome" => "chrome.exe".to_string(),
+        "msedge" => "msedge.exe".to_string(),
+        "firefox" => "firefox.exe".to_string(),
+        "brave" => "brave.exe".to_string(),
+        "opera" => "opera.exe".to_string(),
+        "vlc" => "vlc.exe".to_string(),
+        "applemusic" => "AppleMusic.exe".to_string(),
+        other => {
+            if other.ends_with(".exe") {
+                other.to_string()
+            } else {
+                format!("{other}.exe")
             }
         }
-        let _ = windows::Win32::Foundation::CloseHandle(snap);
-        found
     }
 }
 
-pub fn focus_spotify_window() {
-    let spotify_pids = get_spotify_pids();
-    if !spotify_pids.is_empty() {
+pub fn focus_app_window(app_token: &str) {
+    let exe_name = exe_name_for_token(app_token);
+    let pids = get_process_pids(&exe_name);
+    if !pids.is_empty() {
         let found: Arc<Mutex<Option<HWND>>> = Arc::new(Mutex::new(None));
-        let data = Box::into_raw(Box::new((spotify_pids, found.clone())));
+        let data = Box::into_raw(Box::new((pids, found.clone())));
         unsafe {
-            let _ = EnumWindows(Some(enum_spotify_window), LPARAM(data as isize));
+            let _ = EnumWindows(Some(enum_app_window), LPARAM(data as isize));
             let _ = Box::from_raw(data);
         }
         let found_hwnd = found.lock().ok().and_then(|g| *g);
@@ -586,18 +647,32 @@ pub fn focus_spotify_window() {
         }
     }
 
-    unsafe {
-        let op = to_wide_null("open");
-        let uri = to_wide_null("spotify:");
-        ShellExecuteW(
-            HWND::default(),
-            PCWSTR(op.as_ptr()),
-            PCWSTR(uri.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOW,
-        );
+    if app_token.is_empty() || app_token.eq_ignore_ascii_case("spotify") {
+        unsafe {
+            let op = to_wide_null("open");
+            let uri = to_wide_null("spotify:");
+            ShellExecuteW(
+                HWND::default(),
+                PCWSTR(op.as_ptr()),
+                PCWSTR(uri.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOW,
+            );
+        }
     }
+}
+
+pub(crate) fn is_spotify_ghost(
+    raw_aumid: &str,
+    attached_as_spotify_cef: bool,
+    spotify_running: bool,
+) -> bool {
+    let lower = raw_aumid.trim().to_ascii_lowercase();
+    let is_spotify = lower == "spotify.exe"
+        || lower.contains("spotifyab.spotifymusic")
+        || (lower.starts_with("chromium.") && attached_as_spotify_cef);
+    is_spotify && !spotify_running
 }
 
 /// Maps CEF-generated `Chromium.<hash>` AUMIDs produced by classic Win32 desktop Spotify
@@ -612,22 +687,6 @@ pub(crate) fn resolve_aumid(raw: &str, spotify_running: bool, chromium_running: 
     } else {
         raw
     }
-}
-
-fn effective_aumid(raw: &str) -> String {
-    if raw.trim().to_ascii_lowercase().starts_with("chromium.") {
-        resolve_aumid(raw, is_spotify_process_running(), is_chromium_browser_running()).to_string()
-    } else {
-        raw.to_string()
-    }
-}
-
-fn is_chromium_browser_running() -> bool {
-    !get_process_pids("chromium.exe").is_empty()
-}
-
-fn get_spotify_pids() -> Vec<u32> {
-    get_process_pids("Spotify.exe")
 }
 
 fn get_process_pids(target_exe: &str) -> Vec<u32> {
@@ -661,7 +720,7 @@ fn get_process_pids(target_exe: &str) -> Vec<u32> {
     pids
 }
 
-unsafe extern "system" fn enum_spotify_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
+unsafe extern "system" fn enum_app_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let data = &*(lparam.0 as *const (Vec<u32>, Arc<Mutex<Option<HWND>>>));
     if !IsWindowVisible(hwnd).as_bool() {
         return BOOL(1);
@@ -701,5 +760,18 @@ mod tests {
             resolve_aumid("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", false, false),
             "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"
         );
+    }
+
+    #[test]
+    fn ghost_detection_does_not_kill_other_cef_apps() {
+        let cef = "Chromium.otherapp123456";
+        // Attached as a non-Spotify CEF app -> NOT a ghost even when Spotify isn't running
+        assert!(!is_spotify_ghost(cef, false, false));
+        // Attached as Spotify CEF -> becomes ghost once Spotify exits
+        assert!(is_spotify_ghost(cef, true, false));
+        assert!(!is_spotify_ghost(cef, true, true));
+        // Explicit Spotify AUMIDs always detect ghost when Spotify exits
+        assert!(is_spotify_ghost("Spotify.exe", false, false));
+        assert!(!is_spotify_ghost("Spotify.exe", false, true));
     }
 }

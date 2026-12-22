@@ -65,6 +65,7 @@ public partial class SettingsWindow : FluentWindow
         }
 
         NavGeneral.Content = state.S("nav_general", "General");
+        NavAppearance.Content = state.S("nav_appearance", "Appearance");
         NavMedia.Content = state.S("nav_media", "Media Sources");
         NavAbout.Content = state.S("nav_about", "About");
         NavRefresh.Content = state.S("refresh_position", "Refresh position");
@@ -74,6 +75,7 @@ public partial class SettingsWindow : FluentWindow
 
         var targetType = state.Tab switch
         {
+            "appearance" => typeof(AppearancePage),
             "media" => typeof(MediaPage),
             "about" => typeof(AboutPage),
             _ => typeof(GeneralPage),
@@ -147,11 +149,13 @@ public partial class SettingsWindow : FluentWindow
         }
 
         var pageType = args.Page.GetType();
-        var tab = pageType == typeof(MediaPage)
-            ? "media"
-            : pageType == typeof(AboutPage)
-                ? "about"
-                : "general";
+        var tab = pageType == typeof(AppearancePage)
+            ? "appearance"
+            : pageType == typeof(MediaPage)
+                ? "media"
+                : pageType == typeof(AboutPage)
+                    ? "about"
+                    : "general";
 
         if (App.Store.Current.Tab != tab)
         {
@@ -159,7 +163,7 @@ public partial class SettingsWindow : FluentWindow
         }
     }
 
-    private void NavUpdate_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    private void NavUpdate_Click(object sender, RoutedEventArgs e)
     {
         e.Handled = true;
         if (!NavUpdate.IsEnabled)
@@ -169,13 +173,13 @@ public partial class SettingsWindow : FluentWindow
         App.Ipc.SendAction(new { type = _updateAction });
     }
 
-    private void NavRefresh_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    private void NavRefresh_Click(object sender, RoutedEventArgs e)
     {
         e.Handled = true;
         App.Ipc.SendAction(new { type = "refresh" });
     }
 
-    private void NavExit_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    private void NavExit_Click(object sender, RoutedEventArgs e)
     {
         e.Handled = true;
         AllowSilentClose = true;
