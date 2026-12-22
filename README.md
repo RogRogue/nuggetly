@@ -10,11 +10,13 @@ A lightweight Windows 11 taskbar media player with live synced lyrics.
 [![Release](https://img.shields.io/github/v/release/RogRogue/nuggetly?style=flat-square&color=E12D4B)](https://github.com/RogRogue/nuggetly/releases/latest)
 [![UI](https://img.shields.io/badge/UI-Rust%20%2B%20WPF--UI%20(Mica)-7A112B?style=flat-square)](https://github.com/RogRogue/nuggetly/releases/latest)
 
-**[Download](https://github.com/RogRogue/nuggetly/releases/latest)** · [Features](#features) · [Install](#install) · [FAQ](#faq)
+**[Download](https://github.com/RogRogue/nuggetly/releases/latest)** · [Features](#features) · [Screenshots](#screenshots) · [Install](#install) · [FAQ](#faq)
 
 <br />
 
-<img src="docs/settings-mica.png" alt="Nuggetly Settings" width="760" />
+<img src="docs/settings-appearance.png" alt="Nuggetly Settings — Appearance page with live preview" width="780" />
+
+<sub>Appearance settings with a real-time **Live Preview** of the taskbar widget</sub>
 
 </div>
 
@@ -22,18 +24,39 @@ A lightweight Windows 11 taskbar media player with live synced lyrics.
 
 ## Features
 
-- Lives directly in the Windows 11 taskbar with album art, track info, and previous/play/next buttons. Hide the buttons for a minimal bar, or move it between the left and right sides.
-- Shows live synced lyrics from [LRCLIB](https://lrclib.net/) on the taskbar and in the pop-up player, cached locally after the first play.
-- Clicking the bar opens a compact player with a five-line lyrics view, seek bar, and full playback controls.
-- Lets you choose which apps appear using an allow list or block list, including apps currently playing audio.
-- Matches your Windows light or dark theme and comes in English and Turkish.
-- Native Rust core (~1 MB, ~25 MB RAM in tray) paired with a Windows 11 Fluent 2 (WPF-UI + Mica) Settings window that closes completely when dismissed (0 MB overhead in tray).
-- Checks once a day for updates you can install in one click.
+- **Taskbar widget** — Lives directly in the Windows 11 taskbar with album art, track info, and previous/play/next controls. Hide the controls for a minimal bar, move it to the left or right, or pick which monitor's taskbar hosts it.
+- **Live synced lyrics** — Shows synced lyrics from [LRCLIB](https://lrclib.net/) on the taskbar and in the pop-up player, cached locally after the first play.
+- **Pop-up player** — Click the widget to open a compact player with a five-line lyrics view, seek bar, full playback controls, and a mute button.
+- **Live Preview** — Tune the look in Settings → Appearance and see the taskbar widget update in real time before you close the window.
+- **Deep customization** — Accent color from the cover, Windows, or a custom color, adjustable background opacity, cover art and control toggles, single-line compact mode, reduced motion, and left/right placement.
+- **Media source filtering** — Choose which apps appear using an allow list or block list. Track apps even when they're not currently playing.
+- **Fluent 2 Settings** — Native Rust core paired with a Windows 11 WPF-UI + Mica Settings window that supports light and dark themes, English and Turkish, and closes completely when dismissed (0 MB overhead in tray).
+- **Lightweight & self-updating** — ~1 MB executable and ~25 MB RAM in tray. Checks once a day for updates you can install in one click.
+
+---
+
+## Screenshots
 
 <div align="center">
-  <img src="docs/flyout-preview.png" alt="Media flyout with synced lyrics" width="420" /><br />
-  <sub>Pop-up player with synced lyrics and seek bar</sub>
+  <img src="docs/flyout-preview.png" alt="Pop-up player with synced lyrics, seek bar, and playback controls" width="400" />
+  <br />
+  <sub>Pop-up player with synced lyrics, seek bar, playback controls, and the taskbar widget</sub>
 </div>
+
+<br />
+
+<table>
+  <tr>
+    <td align="center" valign="top" width="50%">
+      <img src="docs/settings-general.png" alt="Nuggetly Settings — General page" width="100%" />
+      <sub>General — taskbar position, target monitor, small taskbar mode, language, startup, and fullscreen hiding</sub>
+    </td>
+    <td align="center" valign="top" width="50%">
+      <img src="docs/settings-media.png" alt="Nuggetly Settings — Media Sources page" width="100%" />
+      <sub>Media Sources — allow list or block list for apps that can show media</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -61,7 +84,13 @@ Click the tray icon anytime to open Settings, or right-click it for quick toggle
 <details>
 <summary><b>Nothing shows up on my taskbar.</b></summary>
 <br />
-Nuggetly stays hidden until a matching media app starts playing. Play a song in Spotify, or open Settings from the tray icon and check your Media Sources list.
+Nuggetly stays hidden until a matching media app starts playing. Play a song in Spotify, or open Settings from the tray icon and check your Media Sources allow/block list.
+</details>
+
+<details>
+<summary><b>How do I change how Nuggetly looks?</b></summary>
+<br />
+Open Settings → <b>Appearance</b>. Toggle lyrics, playback controls, cover art, compact mode, and reduced motion, and adjust background opacity or accent color while the <b>Live Preview</b> updates instantly.
 </details>
 
 <details>
