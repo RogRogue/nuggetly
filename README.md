@@ -38,7 +38,7 @@ A lightweight Windows 11 taskbar media player with live synced lyrics.
 ## Screenshots
 
 <div align="center">
-  <img src="docs/flyout-preview.png" alt="Pop-up player with synced lyrics, seek bar, and playback controls" width="400" />
+  <img src="docs/flyout-preview.png" alt="Pop-up player with synced lyrics, seek bar, and playback controls" width="388" />
   <br />
   <sub>Pop-up player with synced lyrics, seek bar, playback controls, and the taskbar widget</sub>
 </div>
