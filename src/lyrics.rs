@@ -1,4 +1,5 @@
-use crate::state::{to_wide_null, AppEvent, LyricLine, SyncedLyrics, WM_APP_LYRICS_UPDATED};
+use crate::http::{self, HttpError};
+use crate::state::{AppEvent, LyricLine, SyncedLyrics, WM_APP_LYRICS_UPDATED};
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::fs;
@@ -7,14 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
-use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::Networking::WinHttp::{
-    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
-    WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
-    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
-};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 pub struct LyricsRequest {
@@ -357,124 +351,32 @@ fn fetch_search_fallback(
 }
 
 fn winhttp_get_https(host: &str, path: &str) -> FetchOutcome {
-    unsafe {
-        let ua = to_wide_null(concat!("Nuggety/", env!("CARGO_PKG_VERSION")));
-        let h_session = WinHttpOpen(
-            PCWSTR(ua.as_ptr()),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            0,
-        );
-        if h_session.is_null() {
-            log::debug!(target: "lyrics", "WinHttpOpen failed for {host}");
+    let response = match http::get(host, 443, path, [3_000, 3_000, 5_000, 8_000], None) {
+        Ok(response) => response,
+        Err(_) => {
+            log::debug!(target: "lyrics", "WinHTTP request failed for {host}");
             return FetchOutcome::TransientError;
         }
-        if let Err(err) = WinHttpSetTimeouts(h_session, 3_000, 3_000, 5_000, 8_000) {
-            log::debug!(target: "lyrics", "WinHttpSetTimeouts failed: {err}");
-        }
-
-        let host_w = to_wide_null(host);
-        let h_connect = WinHttpConnect(h_session, PCWSTR(host_w.as_ptr()), 443, 0);
-        if h_connect.is_null() {
-            log::debug!(target: "lyrics", "WinHttpConnect failed for {host}");
-            let _ = WinHttpCloseHandle(h_session);
+    };
+    let status_code = match response.status_code() {
+        Ok(code) => code,
+        Err(_) => {
+            log::debug!(target: "lyrics", "LRCLIB status query failed for {host}");
             return FetchOutcome::TransientError;
         }
-
-        let verb_w = to_wide_null("GET");
-        let path_w = to_wide_null(path);
-        let h_request = WinHttpOpenRequest(
-            h_connect,
-            PCWSTR(verb_w.as_ptr()),
-            PCWSTR(path_w.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            std::ptr::null(),
-            WINHTTP_FLAG_SECURE,
-        );
-        if h_request.is_null() {
-            let _ = WinHttpCloseHandle(h_connect);
-            let _ = WinHttpCloseHandle(h_session);
-            return FetchOutcome::TransientError;
-        }
-
-        let ok = WinHttpSendRequest(h_request, None, None, 0, 0, 0).is_ok()
-            && WinHttpReceiveResponse(h_request, std::ptr::null_mut()).is_ok();
-
-        let result = if !ok {
-            FetchOutcome::TransientError
-        } else {
-            let mut status_code: u32 = 0;
-            let mut status_size = std::mem::size_of::<u32>() as u32;
-            let status_ok = WinHttpQueryHeaders(
-                h_request,
-                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                PCWSTR::null(),
-                Some(&mut status_code as *mut u32 as *mut _),
-                &mut status_size,
-                std::ptr::null_mut(),
-            )
-            .is_ok();
-
-            if !status_ok {
-                log::debug!(target: "lyrics", "LRCLIB status query failed for {host}");
-                FetchOutcome::TransientError
-            } else if status_code == 404 {
-                FetchOutcome::NotFound
-            } else if status_code != 200 {
-                log::debug!(target: "lyrics", "LRCLIB {host} returned HTTP {status_code}");
-                FetchOutcome::TransientError
-            } else {
-                let mut bytes = Vec::with_capacity(4096);
-                let mut read_err = false;
-                loop {
-                    let mut avail: u32 = 0;
-                    if WinHttpQueryDataAvailable(h_request, &mut avail).is_err() {
-                        read_err = true;
-                        break;
-                    }
-                    if avail == 0 {
-                        break;
-                    }
-                    if bytes.len().saturating_add(avail as usize) > 512 * 1024 {
-                        read_err = true;
-                        break;
-                    }
-                    let start = bytes.len();
-                    bytes.resize(start + avail as usize, 0);
-                    let mut read: u32 = 0;
-                    if WinHttpReadData(
-                        h_request,
-                        bytes[start..].as_mut_ptr() as *mut _,
-                        avail,
-                        &mut read,
-                    )
-                    .is_err()
-                    {
-                        read_err = true;
-                        break;
-                    }
-                    bytes.truncate(start + read as usize);
-                    if read == 0 {
-                        break;
-                    }
-                }
-                if read_err {
-                    FetchOutcome::TransientError
-                } else {
-                    match String::from_utf8(bytes) {
-                        Ok(s) => FetchOutcome::Found(s),
-                        Err(_) => FetchOutcome::TransientError,
-                    }
-                }
-            }
-        };
-
-        let _ = WinHttpCloseHandle(h_request);
-        let _ = WinHttpCloseHandle(h_connect);
-        let _ = WinHttpCloseHandle(h_session);
-        result
+    };
+    if status_code == 404 {
+        return FetchOutcome::NotFound;
+    }
+    if status_code != 200 {
+        log::debug!(target: "lyrics", "LRCLIB {host} returned HTTP {status_code}");
+        return FetchOutcome::TransientError;
+    }
+    match response.read_body(512 * 1024) {
+        Ok(bytes) => String::from_utf8(bytes)
+            .map(FetchOutcome::Found)
+            .unwrap_or(FetchOutcome::TransientError),
+        Err(HttpError::BodyTooLarge | HttpError::Network) => FetchOutcome::TransientError,
     }
 }
 

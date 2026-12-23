@@ -2,6 +2,7 @@
 
 mod audio;
 mod flyout;
+mod http;
 mod i18n;
 mod icon;
 mod lyrics;

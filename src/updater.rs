@@ -1,5 +1,6 @@
 use crate::settings;
-use crate::state::{to_wide_null, AppEvent, WM_APP_UPDATE_CHANGED};
+use crate::http::{self, HttpError};
+use crate::state::{AppEvent, WM_APP_UPDATE_CHANGED};
 use serde::Deserialize;
 use std::fs::{self, File};
 use std::io::Write;
@@ -10,15 +11,7 @@ use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::Networking::WinHttp::{
-    WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
-    WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-    WinHttpSendRequest, WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-    WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE, WINHTTP_FLAG_SECURE,
-    WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
-};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 const GITHUB_API_HOST: &str = "api.github.com";
@@ -372,125 +365,23 @@ pub fn cleanup_old_binary(after_update: bool) {
 }
 
 fn winhttp_get_github_json(host: &str, path: &str) -> Result<String, UpdateErrorKind> {
-    unsafe {
-        let ua = to_wide_null(concat!("Nuggety/", env!("CARGO_PKG_VERSION")));
-        let h_session = WinHttpOpen(
-            PCWSTR(ua.as_ptr()),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            0,
-        );
-        if h_session.is_null() {
-            return Err(UpdateErrorKind::Network);
-        }
-        let _ = WinHttpSetTimeouts(h_session, 10_000, 10_000, 15_000, 20_000);
-
-        let host_w = to_wide_null(host);
-        let h_connect = WinHttpConnect(h_session, PCWSTR(host_w.as_ptr()), 443, 0);
-        if h_connect.is_null() {
-            let _ = WinHttpCloseHandle(h_session);
-            return Err(UpdateErrorKind::Network);
-        }
-
-        let verb_w = to_wide_null("GET");
-        let path_w = to_wide_null(path);
-        let h_request = WinHttpOpenRequest(
-            h_connect,
-            PCWSTR(verb_w.as_ptr()),
-            PCWSTR(path_w.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            std::ptr::null(),
-            WINHTTP_FLAG_SECURE,
-        );
-        if h_request.is_null() {
-            let _ = WinHttpCloseHandle(h_connect);
-            let _ = WinHttpCloseHandle(h_session);
-            return Err(UpdateErrorKind::Network);
-        }
-
-        let hdrs_w = to_wide_null(
-            "Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n",
-        );
-        if let Err(err) = WinHttpAddRequestHeaders(
-            h_request,
-            &hdrs_w[..hdrs_w.len() - 1],
-            WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE,
-        ) {
-            log::debug!(target: "updater", "WinHttpAddRequestHeaders failed: {err}");
-        }
-
-        let ok = WinHttpSendRequest(h_request, None, None, 0, 0, 0).is_ok()
-            && WinHttpReceiveResponse(h_request, std::ptr::null_mut()).is_ok();
-
-        let result = if !ok {
-            Err(UpdateErrorKind::Network)
-        } else {
-            let mut status_code: u32 = 0;
-            let mut status_size = std::mem::size_of::<u32>() as u32;
-            let status_ok = WinHttpQueryHeaders(
-                h_request,
-                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                PCWSTR::null(),
-                Some(&mut status_code as *mut u32 as *mut _),
-                &mut status_size,
-                std::ptr::null_mut(),
-            )
-            .is_ok();
-
-            if !status_ok {
-                Err(UpdateErrorKind::Network)
-            } else if status_code != 200 {
-                Err(UpdateErrorKind::HttpStatus(status_code))
-            } else {
-                let mut bytes = Vec::with_capacity(4096);
-                let mut read_err = false;
-                loop {
-                    let mut avail: u32 = 0;
-                    if WinHttpQueryDataAvailable(h_request, &mut avail).is_err() {
-                        read_err = true;
-                        break;
-                    }
-                    if avail == 0 {
-                        break;
-                    }
-                    if bytes.len().saturating_add(avail as usize) > MAX_JSON_SIZE {
-                        read_err = true;
-                        break;
-                    }
-                    let start = bytes.len();
-                    bytes.resize(start + avail as usize, 0);
-                    let mut read: u32 = 0;
-                    if WinHttpReadData(
-                        h_request,
-                        bytes[start..].as_mut_ptr() as *mut _,
-                        avail,
-                        &mut read,
-                    )
-                    .is_err()
-                    {
-                        read_err = true;
-                        break;
-                    }
-                    bytes.truncate(start + read as usize);
-                    if read == 0 {
-                        break;
-                    }
-                }
-                if read_err {
-                    Err(UpdateErrorKind::Network)
-                } else {
-                    String::from_utf8(bytes).map_err(|_| UpdateErrorKind::InvalidResponse)
-                }
-            }
-        };
-
-        let _ = WinHttpCloseHandle(h_request);
-        let _ = WinHttpCloseHandle(h_connect);
-        let _ = WinHttpCloseHandle(h_session);
-        result
+    let response = http::get(
+        host,
+        443,
+        path,
+        [10_000, 10_000, 15_000, 20_000],
+        Some("Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n"),
+    )
+    .map_err(|_| UpdateErrorKind::Network)?;
+    let status_code = response.status_code().map_err(|_| UpdateErrorKind::Network)?;
+    if status_code != 200 {
+        return Err(UpdateErrorKind::HttpStatus(status_code));
     }
+    let bytes = response.read_body(MAX_JSON_SIZE).map_err(|error| match error {
+        HttpError::Network => UpdateErrorKind::Network,
+        HttpError::BodyTooLarge => UpdateErrorKind::InvalidResponse,
+    })?;
+    String::from_utf8(bytes).map_err(|_| UpdateErrorKind::InvalidResponse)
 }
 
 fn fetch_latest_release() -> (UpdateStatus, Option<u64>) {
@@ -599,169 +490,64 @@ where
     if !is_trusted_download_host(&host) {
         return Err(UpdateErrorKind::UntrustedUrl);
     }
-
-    unsafe {
-        let ua = to_wide_null(concat!("Nuggety/", env!("CARGO_PKG_VERSION")));
-        let h_session = WinHttpOpen(
-            PCWSTR(ua.as_ptr()),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            0,
-        );
-        if h_session.is_null() {
-            return Err(UpdateErrorKind::Network);
-        }
-        if let Err(err) = WinHttpSetTimeouts(h_session, 10_000, 10_000, 15_000, 60_000) {
-            log::debug!(target: "updater", "WinHttpSetTimeouts (download) failed: {err}");
-        }
-
-        let host_w = to_wide_null(&host);
-        let h_connect = WinHttpConnect(h_session, PCWSTR(host_w.as_ptr()), port, 0);
-        if h_connect.is_null() {
-            let _ = WinHttpCloseHandle(h_session);
-            return Err(UpdateErrorKind::Network);
-        }
-
-        let verb_w = to_wide_null("GET");
-        let path_w = to_wide_null(&path);
-        let h_request = WinHttpOpenRequest(
-            h_connect,
-            PCWSTR(verb_w.as_ptr()),
-            PCWSTR(path_w.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            std::ptr::null(),
-            WINHTTP_FLAG_SECURE,
-        );
-        if h_request.is_null() {
-            let _ = WinHttpCloseHandle(h_connect);
-            let _ = WinHttpCloseHandle(h_session);
-            return Err(UpdateErrorKind::Network);
-        }
-
-        let res = (|| -> Result<(), UpdateErrorKind> {
-            let ok = WinHttpSendRequest(h_request, None, None, 0, 0, 0).is_ok()
-                && WinHttpReceiveResponse(h_request, std::ptr::null_mut()).is_ok();
-            if !ok {
-                return Err(UpdateErrorKind::Network);
+    let response = http::get(&host, port, &path, [10_000, 10_000, 15_000, 60_000], None)
+        .map_err(|_| UpdateErrorKind::Network)?;
+    let status_code = response.status_code().map_err(|_| UpdateErrorKind::Network)?;
+    if status_code != 200 {
+        return Err(UpdateErrorKind::HttpStatus(status_code));
+    }
+    let total_expected = response.content_length().unwrap_or(expected_size);
+    let lower_url = url.to_ascii_lowercase();
+    let is_zip = lower_url.ends_with(".zip") || lower_url.ends_with(".nupkg");
+    let expected_magic: &[u8; 2] = if is_zip { b"PK" } else { b"MZ" };
+    let result = (|| -> Result<(), UpdateErrorKind> {
+        let mut file = File::create(dest_path).map_err(|_| UpdateErrorKind::IoFailed)?;
+        let mut buf = vec![0u8; 32 * 1024];
+        let mut header = [0u8; 2];
+        let mut header_len = 0usize;
+        let mut total_written = 0u64;
+        let mut last_pct = 0u8;
+        let mut last_emit = Instant::now();
+        loop {
+            let read = response.read_chunk(&mut buf).map_err(|_| UpdateErrorKind::Network)?;
+            if read == 0 {
+                break;
             }
-
-            let mut status_code: u32 = 0;
-            let mut status_size = std::mem::size_of::<u32>() as u32;
-            let status_ok = WinHttpQueryHeaders(
-                h_request,
-                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                PCWSTR::null(),
-                Some(&mut status_code as *mut u32 as *mut _),
-                &mut status_size,
-                std::ptr::null_mut(),
-            )
-            .is_ok();
-            if !status_ok {
-                return Err(UpdateErrorKind::Network);
-            }
-            if status_code != 200 {
-                return Err(UpdateErrorKind::HttpStatus(status_code));
-            }
-
-            let mut content_len: u32 = 0;
-            let mut cl_size = std::mem::size_of::<u32>() as u32;
-            let total_expected = if WinHttpQueryHeaders(
-                h_request,
-                WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
-                PCWSTR::null(),
-                Some(&mut content_len as *mut u32 as *mut _),
-                &mut cl_size,
-                std::ptr::null_mut(),
-            )
-            .is_ok()
-                && content_len > 0
-            {
-                content_len as u64
-            } else {
-                expected_size
-            };
-
-            let lower_url = url.to_ascii_lowercase();
-            let is_zip = lower_url.ends_with(".zip") || lower_url.ends_with(".nupkg");
-            let expected_magic: &[u8; 2] = if is_zip { b"PK" } else { b"MZ" };
-            let mut file = File::create(dest_path).map_err(|_| UpdateErrorKind::IoFailed)?;
-            let mut buf = vec![0u8; 32 * 1024];
-            let mut header = [0u8; 2];
-            let mut header_len = 0usize;
-            let mut total_written = 0u64;
-            let mut last_pct = 0u8;
-            let mut last_emit = Instant::now();
-
-            loop {
-                let mut avail: u32 = 0;
-                if WinHttpQueryDataAvailable(h_request, &mut avail).is_err() {
-                    return Err(UpdateErrorKind::Network);
-                }
-                if avail == 0 {
-                    break;
-                }
-                let to_read = (avail as usize).min(buf.len()) as u32;
-                let mut read: u32 = 0;
-                if WinHttpReadData(h_request, buf.as_mut_ptr() as *mut _, to_read, &mut read)
-                    .is_err()
-                {
-                    return Err(UpdateErrorKind::Network);
-                }
-                if read == 0 {
-                    break;
-                }
-                let chunk = &buf[..read as usize];
-                if header_len < 2 {
-                    let take = (2 - header_len).min(chunk.len());
-                    header[header_len..header_len + take].copy_from_slice(&chunk[..take]);
-                    header_len += take;
-                    if header_len == 2 && &header != expected_magic {
-                        return Err(UpdateErrorKind::InvalidBinary);
-                    }
-                }
-                total_written = total_written.saturating_add(chunk.len() as u64);
-                if total_written > MAX_BINARY_SIZE {
+            let chunk = &buf[..read];
+            if header_len < 2 {
+                let take = (2 - header_len).min(chunk.len());
+                header[header_len..header_len + take].copy_from_slice(&chunk[..take]);
+                header_len += take;
+                if header_len == 2 && &header != expected_magic {
                     return Err(UpdateErrorKind::InvalidBinary);
                 }
-                file.write_all(chunk)
-                    .map_err(|_| UpdateErrorKind::IoFailed)?;
-
-                if total_expected > 0 {
-                    let pct = ((total_written.saturating_mul(100)) / total_expected).min(100) as u8;
-                    if pct >= last_pct.saturating_add(2)
-                        || last_emit.elapsed() >= Duration::from_millis(120)
-                    {
-                        last_pct = pct;
-                        last_emit = Instant::now();
-                        on_progress(pct);
-                    }
+            }
+            total_written = total_written.saturating_add(chunk.len() as u64);
+            if total_written > MAX_BINARY_SIZE {
+                return Err(UpdateErrorKind::InvalidBinary);
+            }
+            file.write_all(chunk).map_err(|_| UpdateErrorKind::IoFailed)?;
+            if total_expected > 0 {
+                let pct = ((total_written.saturating_mul(100)) / total_expected).min(100) as u8;
+                if pct >= last_pct.saturating_add(2)
+                    || last_emit.elapsed() >= Duration::from_millis(120)
+                {
+                    last_pct = pct;
+                    last_emit = Instant::now();
+                    on_progress(pct);
                 }
             }
-
-            file.flush().map_err(|_| UpdateErrorKind::IoFailed)?;
-            drop(file);
-
-            validate_downloaded_artifact(
-                &header[..header_len],
-                total_written,
-                expected_size,
-                is_zip,
-            )?;
-            on_progress(100);
-            Ok(())
-        })();
-
-        let _ = WinHttpCloseHandle(h_request);
-        let _ = WinHttpCloseHandle(h_connect);
-        let _ = WinHttpCloseHandle(h_session);
-
-        if res.is_err() {
-            let _ = fs::remove_file(dest_path);
         }
-        res
+        file.flush().map_err(|_| UpdateErrorKind::IoFailed)?;
+        drop(file);
+        validate_downloaded_artifact(&header[..header_len], total_written, expected_size, is_zip)?;
+        on_progress(100);
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(dest_path);
     }
+    result
 }
 
 fn replace_file_atomic(target_path: &Path, staged_new: &Path) -> Result<(), UpdateErrorKind> {
