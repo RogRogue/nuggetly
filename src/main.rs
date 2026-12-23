@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod audio;
+mod app_catalog;
 mod flyout;
 mod http;
 mod i18n;

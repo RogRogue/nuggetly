@@ -1,3 +1,4 @@
+use crate::app_catalog;
 use crate::state::to_wide_null;
 use windows::core::PCWSTR;
 use windows::Win32::System::Registry::{
@@ -68,43 +69,25 @@ pub enum FilterMode {
 
 pub fn aumid_to_token(aumid: &str) -> String {
     let lower = aumid.trim().to_lowercase();
-    for (needle, token) in [
-        ("spotify", "spotify"),
-        ("msedge", "msedge"),
-        ("chrome", "chrome"),
-        ("firefox", "firefox"),
-        ("brave", "brave"),
-        ("applemusic", "applemusic"),
-        ("apple.music", "applemusic"),
-        ("vlc", "vlc"),
-        ("opera", "opera"),
-    ] {
-        if lower.contains(needle) {
-            return token.to_string();
-        }
+    if let Some(token) = app_catalog::token_from_aumid(&lower) {
+        return token.to_string();
     }
     let tail = lower.rsplit(['\\', '!']).next().unwrap_or(&lower);
     tail.strip_suffix(".exe").unwrap_or(tail).to_string()
 }
 
 pub fn display_app_name(token: &str) -> String {
-    match token.trim().to_lowercase().as_str() {
-        "spotify" => "Spotify".to_string(),
-        "chrome" => "Google Chrome".to_string(),
-        "msedge" => "Microsoft Edge".to_string(),
-        "firefox" => "Firefox".to_string(),
-        "brave" => "Brave".to_string(),
-        "applemusic" => "Apple Music".to_string(),
-        "vlc" => "VLC".to_string(),
-        "opera" => "Opera".to_string(),
-        other if !other.is_empty() => {
-            let mut chars = other.chars();
-            match chars.next() {
-                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-                None => String::new(),
-            }
+    let normalized = token.trim().to_lowercase();
+    if let Some(app) = app_catalog::by_token(&normalized) {
+        app.display_name.to_string()
+    } else if !normalized.is_empty() {
+        let mut chars = normalized.chars();
+        match chars.next() {
+            Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+            None => String::new(),
         }
-        _ => String::new(),
+    } else {
+        String::new()
     }
 }
 

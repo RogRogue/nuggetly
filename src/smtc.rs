@@ -1,3 +1,4 @@
+use crate::app_catalog;
 use crate::settings::{self, FilterMode};
 use crate::state::{to_wide_null, AppEvent, RepeatMode, TrackInfo};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -813,23 +814,7 @@ fn current_filetime_100ns() -> i64 {
 }
 
 fn exe_name_for_token(token: &str) -> String {
-    match token.trim().to_ascii_lowercase().as_str() {
-        "" | "spotify" => "Spotify.exe".to_string(),
-        "chrome" => "chrome.exe".to_string(),
-        "msedge" => "msedge.exe".to_string(),
-        "firefox" => "firefox.exe".to_string(),
-        "brave" => "brave.exe".to_string(),
-        "opera" => "opera.exe".to_string(),
-        "vlc" => "vlc.exe".to_string(),
-        "applemusic" => "AppleMusic.exe".to_string(),
-        other => {
-            if other.ends_with(".exe") {
-                other.to_string()
-            } else {
-                format!("{other}.exe")
-            }
-        }
-    }
+    app_catalog::process_exe(token)
 }
 
 pub fn focus_app_window(app_token: &str) {

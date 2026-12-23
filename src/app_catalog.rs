@@ -1,0 +1,134 @@
+#[derive(Clone, Copy, Debug)]
+pub struct AppDefinition {
+    pub token: &'static str,
+    pub display_name: &'static str,
+    pub aumid_aliases: &'static [&'static str],
+    pub audio_session_aliases: &'static [&'static str],
+    pub process_exe: &'static str,
+}
+
+pub const SUPPORTED_APPS: &[AppDefinition] = &[
+    AppDefinition {
+        token: "spotify",
+        display_name: "Spotify",
+        aumid_aliases: &["spotify"],
+        audio_session_aliases: &["spotify.exe"],
+        process_exe: "Spotify.exe",
+    },
+    AppDefinition {
+        token: "msedge",
+        display_name: "Microsoft Edge",
+        aumid_aliases: &["msedge"],
+        audio_session_aliases: &["msedge.exe"],
+        process_exe: "msedge.exe",
+    },
+    AppDefinition {
+        token: "chrome",
+        display_name: "Google Chrome",
+        aumid_aliases: &["chrome"],
+        audio_session_aliases: &["chrome.exe"],
+        process_exe: "chrome.exe",
+    },
+    AppDefinition {
+        token: "firefox",
+        display_name: "Firefox",
+        aumid_aliases: &["firefox"],
+        audio_session_aliases: &["firefox.exe"],
+        process_exe: "firefox.exe",
+    },
+    AppDefinition {
+        token: "brave",
+        display_name: "Brave",
+        aumid_aliases: &["brave"],
+        audio_session_aliases: &["brave.exe"],
+        process_exe: "brave.exe",
+    },
+    AppDefinition {
+        token: "applemusic",
+        display_name: "Apple Music",
+        aumid_aliases: &["applemusic", "apple.music"],
+        audio_session_aliases: &["applemusic.exe", "appleinc.applemusic"],
+        process_exe: "AppleMusic.exe",
+    },
+    AppDefinition {
+        token: "vlc",
+        display_name: "VLC",
+        aumid_aliases: &["vlc"],
+        audio_session_aliases: &["vlc.exe"],
+        process_exe: "vlc.exe",
+    },
+    AppDefinition {
+        token: "opera",
+        display_name: "Opera",
+        aumid_aliases: &["opera"],
+        audio_session_aliases: &["opera.exe"],
+        process_exe: "opera.exe",
+    },
+];
+
+pub fn by_token(token: &str) -> Option<&'static AppDefinition> {
+    SUPPORTED_APPS
+        .iter()
+        .find(|app| app.token.eq_ignore_ascii_case(token.trim()))
+}
+
+pub fn token_from_aumid(aumid_lower: &str) -> Option<&'static str> {
+    SUPPORTED_APPS
+        .iter()
+        .find(|app| {
+            app.aumid_aliases
+                .iter()
+                .any(|alias| aumid_lower.contains(alias))
+        })
+        .map(|app| app.token)
+}
+
+pub fn matches_audio_session(session_id_lower: &str, token: &str) -> bool {
+    let token = token.trim().to_ascii_lowercase();
+    if token.is_empty() {
+        return session_id_lower.contains("spotify.exe");
+    }
+    if let Some(app) = by_token(&token) {
+        return app
+            .audio_session_aliases
+            .iter()
+            .any(|alias| session_id_lower.contains(alias));
+    }
+    session_id_lower.contains(&format!("{token}.exe")) || session_id_lower.contains(&token)
+}
+
+pub fn process_exe(token: &str) -> String {
+    let token = token.trim().to_ascii_lowercase();
+    if token.is_empty() {
+        return "Spotify.exe".to_string();
+    }
+    if let Some(app) = by_token(&token) {
+        return app.process_exe.to_string();
+    }
+    if token.ends_with(".exe") {
+        token
+    } else {
+        format!("{token}.exe")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn supported_app_aliases_share_one_definition() {
+        for app in SUPPORTED_APPS {
+            assert_eq!(by_token(app.token).map(|found| found.token), Some(app.token));
+            assert!(!app.display_name.is_empty());
+            assert!(!app.process_exe.is_empty());
+            assert_eq!(process_exe(app.token), app.process_exe);
+            for alias in app.aumid_aliases {
+                assert_eq!(token_from_aumid(alias), Some(app.token));
+            }
+            for alias in app.audio_session_aliases {
+                assert!(matches_audio_session(alias, app.token));
+            }
+        }
+    }
+}

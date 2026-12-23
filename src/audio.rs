@@ -1,3 +1,4 @@
+use crate::app_catalog;
 use windows::core::Interface;
 use windows::Win32::Media::Audio::{
     eMultimedia, eRender, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator,
@@ -6,26 +7,7 @@ use windows::Win32::Media::Audio::{
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
 
 fn matches_audio_session(session_id_lower: &str, app_token: &str) -> bool {
-    let tok = app_token.trim().to_ascii_lowercase();
-    if tok.is_empty() {
-        return session_id_lower.contains("spotify.exe");
-    }
-    match tok.as_str() {
-        "spotify" => session_id_lower.contains("spotify.exe"),
-        "chrome" => session_id_lower.contains("chrome.exe"),
-        "msedge" => session_id_lower.contains("msedge.exe"),
-        "firefox" => session_id_lower.contains("firefox.exe"),
-        "brave" => session_id_lower.contains("brave.exe"),
-        "opera" => session_id_lower.contains("opera.exe"),
-        "vlc" => session_id_lower.contains("vlc.exe"),
-        "applemusic" => {
-            session_id_lower.contains("applemusic.exe")
-                || session_id_lower.contains("appleinc.applemusic")
-        }
-        other => {
-            session_id_lower.contains(&format!("{other}.exe")) || session_id_lower.contains(other)
-        }
-    }
+    app_catalog::matches_audio_session(session_id_lower, app_token)
 }
 
 /// Enumerates WASAPI render sessions matching `app_token` (falling back to
