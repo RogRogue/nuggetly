@@ -26,6 +26,17 @@ const GITHUB_LATEST_RELEASE_PATH: &str = "/repos/raizelkisuke/nuggety/releases/l
 pub const UPDATE_CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
 const MIN_BINARY_SIZE: u64 = 100_000;
 const MAX_BINARY_SIZE: u64 = 250 * 1024 * 1024;
+const MIN_SELF_CONTAINED_SETTINGS_SIZE: u64 = 50 * 1024 * 1024;
+const LEGACY_FRAMEWORK_DEPENDENT_FILES: &[&str] = &[
+    "nuggety-settings.dll",
+    "nuggety-settings.deps.json",
+    "nuggety-settings.runtimeconfig.json",
+    "nuggety-settings.runtimeconfig.dev.json",
+    "Microsoft.Windows.SDK.NET.dll",
+    "WinRT.Runtime.dll",
+    "Wpf.Ui.dll",
+    "Wpf.Ui.Abstractions.dll",
+];
 const MAX_JSON_SIZE: usize = 2 * 1024 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const DETACHED_PROCESS: u32 = 0x0000_0008;
@@ -749,6 +760,15 @@ fn replace_file_atomic(target_path: &Path, staged_new: &Path) -> Result<(), Upda
     Ok(())
 }
 
+fn cleanup_legacy_framework_files(dir: &Path) {
+    for name in LEGACY_FRAMEWORK_DEPENDENT_FILES {
+        let path = dir.join(name);
+        if path.exists() {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
 fn install_portable_zip(zip_path: &Path) -> Result<PathBuf, UpdateErrorKind> {
     let exe_path = std::env::current_exe().map_err(|_| UpdateErrorKind::IoFailed)?;
     let exe_dir = exe_path.parent().ok_or(UpdateErrorKind::IoFailed)?;
@@ -795,6 +815,9 @@ fn install_portable_zip(zip_path: &Path) -> Result<PathBuf, UpdateErrorKind> {
 
     // Update sidecar nuggety-settings.exe first (same-volume stage -> atomic rename).
     if let Some(src_settings) = extracted_settings {
+        let is_self_contained = fs::metadata(&src_settings)
+            .map(|m| m.len() >= MIN_SELF_CONTAINED_SETTINGS_SIZE)
+            .unwrap_or(false);
         let target_settings = exe_dir.join("nuggety-settings.exe");
         let staged_settings = temp_exe_path(&target_settings);
         if fs::copy(&src_settings, &staged_settings).is_err() {
@@ -805,6 +828,9 @@ fn install_portable_zip(zip_path: &Path) -> Result<PathBuf, UpdateErrorKind> {
         if let Err(err) = replace_file_atomic(&target_settings, &staged_settings) {
             let _ = fs::remove_dir_all(&extract_dir);
             return Err(err);
+        }
+        if is_self_contained {
+            cleanup_legacy_framework_files(exe_dir);
         }
     }
 
@@ -1231,5 +1257,34 @@ mod tests {
             ),
             "Nuggety-1.4.0-full.nupkg"
         );
+    }
+
+    #[test]
+    fn cleanup_legacy_framework_files_removes_only_sidecars() {
+        let dir = std::env::temp_dir().join(format!(
+            "nuggety-legacy-cleanup-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let keep_exe = dir.join("nuggety.exe");
+        let keep_settings = dir.join("nuggety-settings.exe");
+        fs::write(&keep_exe, b"exe").unwrap();
+        fs::write(&keep_settings, b"settings").unwrap();
+
+        for name in LEGACY_FRAMEWORK_DEPENDENT_FILES {
+            fs::write(dir.join(name), b"stale").unwrap();
+        }
+
+        cleanup_legacy_framework_files(&dir);
+
+        assert!(keep_exe.exists());
+        assert!(keep_settings.exists());
+        for name in LEGACY_FRAMEWORK_DEPENDENT_FILES {
+            assert!(!dir.join(name).exists(), "{name} should have been removed");
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

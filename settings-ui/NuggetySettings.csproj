@@ -11,6 +11,17 @@
     <ApplicationIcon>Resources\Nuggety.ico</ApplicationIcon>
   </PropertyGroup>
 
+  <!-- Enforce self-contained single-file output whenever publishing so releases
+       can never accidentally ship a framework-dependent binary requiring .NET 8. -->
+  <PropertyGroup Condition="'$(_IsPublishing)' == 'true' or '$(DeployOnBuild)' == 'true'">
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <DebugType>None</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+
   <ItemGroup>
     <PackageReference Include="WPF-UI" Version="4.3.0" />
   </ItemGroup>
