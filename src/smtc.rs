@@ -192,6 +192,7 @@ impl SessionTracker {
         }
         tokens.sort();
         if tokens != self.last_discovered {
+            log::debug!(target: "smtc", "discovered media sessions: {tokens:?}");
             self.last_discovered = tokens.clone();
             let _ = self.event_tx.send(AppEvent::SessionsDiscovered(tokens));
             self.notify_ui(crate::state::WM_APP_TRACK_UPDATED);
@@ -408,14 +409,16 @@ impl SessionTracker {
 
         let pb_info = match session.GetPlaybackInfo() {
             Ok(p) => p,
-            Err(_) => {
+            Err(err) => {
+                log::debug!(target: "smtc", "GetPlaybackInfo failed: {err}");
                 self.emit_inactive();
                 return;
             }
         };
         let status = match pb_info.PlaybackStatus() {
             Ok(st) => st,
-            Err(_) => {
+            Err(err) => {
+                log::debug!(target: "smtc", "PlaybackStatus failed: {err}");
                 self.emit_inactive();
                 return;
             }
@@ -430,7 +433,10 @@ impl SessionTracker {
 
         let props = match session.TryGetMediaPropertiesAsync().and_then(|op| op.get()) {
             Ok(p) => p,
-            Err(_) => return,
+            Err(err) => {
+                log::debug!(target: "smtc", "TryGetMediaPropertiesAsync failed: {err}");
+                return;
+            }
         };
 
         let title = props
@@ -462,6 +468,15 @@ impl SessionTracker {
         if track_changed {
             self.last_track_sig = sig;
             self.cached_thumb = read_thumbnail_bytes(&props).map(Arc::new);
+            log::info!(
+                target: "smtc",
+                "track changed: app={} playing={is_playing}",
+                self.last_source_token
+            );
+            log::debug!(
+                target: "smtc",
+                "track details: title={title:?} artist={artist:?} album={album:?}"
+            );
         }
 
         let mut dur_ms = self.last_dur_ms;
@@ -590,6 +605,7 @@ pub fn start_smtc_service(
             let Ok(manager) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
                 .and_then(|op| op.get())
             else {
+                log::error!(target: "smtc", "failed to initialize SMTC session manager");
                 CoUninitialize();
                 return;
             };

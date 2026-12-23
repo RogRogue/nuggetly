@@ -335,6 +335,7 @@ impl SettingsWindow {
                 Ok(None) => {
                     self.visible = true;
                     self.send_json(&json!({ "type": "show" }));
+                    log::debug!(target: "settings", "settings UI already running; showing window");
                     return self.ready;
                 }
                 _ => {
@@ -344,18 +345,33 @@ impl SettingsWindow {
         }
 
         let Some(exe) = locate_settings_exe() else {
+            log::error!(target: "settings", "settings UI executable not found");
             return false;
         };
 
-        let Ok(mut child) = Command::new(exe)
+        let mut child = match Command::new(&exe)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
-        else {
-            return false;
+        {
+            Ok(child) => child,
+            Err(err) => {
+                log::error!(
+                    target: "settings",
+                    "failed to spawn settings UI at {}: {err}",
+                    exe.display()
+                );
+                return false;
+            }
         };
+        log::info!(
+            target: "settings",
+            "settings UI spawned (pid={}) from {}",
+            child.id(),
+            exe.display()
+        );
 
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
@@ -383,7 +399,10 @@ impl SettingsWindow {
                             }
                         }
                         Ok(_) => {}
-                        Err(_) => break,
+                        Err(err) => {
+                            log::warn!(target: "settings", "settings UI stdout read error: {err}");
+                            break;
+                        }
                     }
                 }
                 let _ = tx.send(SettingsProcessEvent::Exited);
@@ -448,6 +467,7 @@ impl SettingsWindow {
         };
         let line = format!("{}\n", payload);
         if stdin.write_all(line.as_bytes()).is_err() || stdin.flush().is_err() {
+            log::warn!(target: "settings", "failed to write to settings UI stdin; marking exited");
             self.mark_exited();
         }
     }

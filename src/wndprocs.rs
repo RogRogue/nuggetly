@@ -652,6 +652,7 @@ pub(crate) unsafe extern "system" fn settings_wndproc(
             for ev in events {
                 match ev {
                     SettingsProcessEvent::Exited => {
+                        log::info!(target: "settings", "settings UI process exited");
                         APP.with(|cell| {
                             if let Ok(mut b) = cell.try_borrow_mut() {
                                 if let Some(app) = b.as_mut() {
@@ -662,6 +663,7 @@ pub(crate) unsafe extern "system" fn settings_wndproc(
                     }
                     SettingsProcessEvent::Action(raw) => {
                         let Some(action) = parse_settings_action(&raw) else {
+                            log::warn!(target: "settings", "ignoring unknown settings action: {raw}");
                             continue;
                         };
                         APP.with(|cell| {

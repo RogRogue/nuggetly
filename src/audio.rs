@@ -38,14 +38,17 @@ unsafe fn for_each_matching_session<F: FnMut(&ISimpleAudioVolume)>(
     let Ok(enumerator): windows::core::Result<IMMDeviceEnumerator> =
         CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
     else {
+        log::debug!(target: "audio", "WASAPI device enumerator unavailable");
         return false;
     };
     let Ok(device) = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) else {
+        log::debug!(target: "audio", "no default render audio endpoint");
         return false;
     };
     let Ok(manager): windows::core::Result<IAudioSessionManager2> =
         device.Activate(CLSCTX_ALL, None)
     else {
+        log::debug!(target: "audio", "failed to activate audio session manager");
         return false;
     };
     let Ok(sessions) = manager.GetSessionEnumerator() else {

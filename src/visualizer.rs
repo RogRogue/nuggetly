@@ -54,7 +54,7 @@ impl VisualizerHandle {
 pub fn start_visualizer_service(notify_hwnd: HWND, event_tx: Sender<AppEvent>) -> VisualizerHandle {
     let (tx, rx) = mpsc::channel();
     let hwnd_bits = notify_hwnd.0 as isize;
-    let _ = thread::Builder::new()
+    if let Err(err) = thread::Builder::new()
         .name("visualizer-worker".into())
         .spawn(move || {
             unsafe {
@@ -64,7 +64,10 @@ pub fn start_visualizer_service(notify_hwnd: HWND, event_tx: Sender<AppEvent>) -
             unsafe {
                 CoUninitialize();
             }
-        });
+        })
+    {
+        log::error!(target: "visualizer", "failed to spawn visualizer worker: {err}");
+    }
     VisualizerHandle { tx }
 }
 
@@ -141,9 +144,13 @@ fn run_worker(rx: Receiver<VisualizerCommand>, hwnd_bits: isize, event_tx: Sende
             }
             if captures.is_empty() {
                 init_failures += 1;
+                if init_failures == 1 {
+                    log::warn!(target: "visualizer", "no usable WASAPI loopback endpoint detected");
+                }
                 if init_failures > TARGET_FPS / 2 {
                     // No usable render endpoint: fall back to a subtle synthetic
                     // animation instead of polling in vain.
+                    log::info!(target: "visualizer", "visualizer falling back to synthetic bars");
                     use_synthetic = true;
                 }
                 [0.0; BAR_COUNT]

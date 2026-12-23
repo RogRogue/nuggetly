@@ -5,6 +5,7 @@ mod flyout;
 mod i18n;
 mod icon;
 mod lyrics;
+mod logging;
 mod renderer;
 mod settings;
 mod settings_window;
@@ -1601,6 +1602,8 @@ fn main() {
         || preview_settings
         || args.iter().any(|a| a.eq_ignore_ascii_case("--preview"));
 
+    logging::init(preview_mode, start_background);
+
     let mutex_name = if preview_mode {
         "Global\\Nuggety_Preview"
     } else {
@@ -1625,6 +1628,7 @@ fn main() {
             }
         }
         if mutex_handle.is_none() {
+            log::info!(target: "app", "another instance is already running; exiting");
             if !after_update && !start_background && !preview_mode {
                 let cls = to_wide_null("NuggetySettings");
                 if let Ok(existing) = FindWindowW(PCWSTR(cls.as_ptr()), PCWSTR::null()) {
@@ -1644,21 +1648,25 @@ fn main() {
         tray::enable_dark_menus();
 
         let Ok(ctx) = RenderContext::new() else {
+            log::error!(target: "app", "failed to create Direct2D render context");
             CoUninitialize();
             return;
         };
         let Ok(host) = TaskbarHost::new(host_wndproc) else {
+            log::error!(target: "app", "failed to create taskbar host window");
             drop(ctx);
             CoUninitialize();
             return;
         };
         let Ok(flyout) = FlyoutWindow::new(&ctx, flyout_wndproc, preview_flyout) else {
+            log::error!(target: "app", "failed to create flyout window");
             drop(host);
             drop(ctx);
             CoUninitialize();
             return;
         };
         let Ok(settings_win) = SettingsWindow::new(settings_wndproc) else {
+            log::error!(target: "app", "failed to create settings IPC window");
             drop(flyout);
             drop(host);
             drop(ctx);
@@ -1668,7 +1676,13 @@ fn main() {
         let tray = if preview_mode {
             None
         } else {
-            TrayIcon::new(tray_wndproc).ok()
+            match TrayIcon::new(tray_wndproc) {
+                Ok(tray) => Some(tray),
+                Err(err) => {
+                    log::warn!(target: "tray", "failed to create tray icon: {err}");
+                    None
+                }
+            }
         };
 
         let (event_tx, event_rx) = mpsc::channel();
@@ -1948,6 +1962,8 @@ fn main() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+
+        log::info!(target: "app", "message loop exited; shutting down");
 
         let restart_cmd = APP.with(|cell| {
             let mut borrow = cell.borrow_mut();

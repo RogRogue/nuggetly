@@ -588,11 +588,14 @@ fn write_dword_to(subkey: &str, value_name: &str, val: u32) {
         )
         .is_err()
         {
+            log::warn!(target: "settings", "failed to open registry key {subkey} for writing");
             return;
         }
         let name = to_wide_null(value_name);
         let bytes = val.to_le_bytes();
-        let _ = RegSetValueExW(hkey, PCWSTR(name.as_ptr()), 0, REG_DWORD, Some(&bytes));
+        if RegSetValueExW(hkey, PCWSTR(name.as_ptr()), 0, REG_DWORD, Some(&bytes)).is_err() {
+            log::warn!(target: "settings", "failed to write registry value {subkey}\\{value_name}");
+        }
         let _ = RegCloseKey(hkey);
     }
 }
@@ -618,6 +621,7 @@ fn write_string(subkey: &str, value_name: &str, val: &str) {
         )
         .is_err()
         {
+            log::warn!(target: "settings", "failed to open registry key {subkey} for writing");
             return;
         }
         let name = to_wide_null(value_name);
@@ -626,7 +630,9 @@ fn write_string(subkey: &str, value_name: &str, val: &str) {
             wide.as_ptr() as *const u8,
             wide.len() * std::mem::size_of::<u16>(),
         );
-        let _ = RegSetValueExW(hkey, PCWSTR(name.as_ptr()), 0, REG_SZ, Some(bytes));
+        if RegSetValueExW(hkey, PCWSTR(name.as_ptr()), 0, REG_SZ, Some(bytes)).is_err() {
+            log::warn!(target: "settings", "failed to write registry value {subkey}\\{value_name}");
+        }
         let _ = RegCloseKey(hkey);
     }
 }

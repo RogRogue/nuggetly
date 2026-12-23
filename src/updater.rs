@@ -101,6 +101,12 @@ pub fn build_setup_relaunch_raw_arg(
 /// Executes the post-update restart after the UI thread has dropped the tray icon,
 /// settings window, and single-instance mutex.
 pub fn launch_restart_command(exe_path: &Path, args: &[String]) {
+    log::info!(
+        target: "updater",
+        "launching restart command: {} {:?}",
+        exe_path.display(),
+        args
+    );
     if is_velopack_updater(exe_path) {
         let mut cmd = std::process::Command::new(exe_path);
         cmd.args(args)
@@ -119,7 +125,13 @@ pub fn launch_restart_command(exe_path: &Path, args: &[String]) {
             }
         }
     }
-    let _ = std::process::Command::new(exe_path).args(args).spawn();
+    if let Err(err) = std::process::Command::new(exe_path).args(args).spawn() {
+        log::warn!(
+            target: "updater",
+            "failed to launch restart command {}: {err}",
+            exe_path.display()
+        );
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -914,6 +926,22 @@ impl UpdaterHandle {
                 manual,
             });
             let (status, checked_at) = fetch_latest_release();
+            match &status {
+                UpdateStatus::UpToDate => {
+                    log::info!(target: "updater", "update check: up to date (manual={manual})");
+                }
+                UpdateStatus::Available(info) => {
+                    log::info!(
+                        target: "updater",
+                        "update available: v{} (manual={manual})",
+                        info.version
+                    );
+                }
+                UpdateStatus::Error(err) => {
+                    log::warn!(target: "updater", "update check failed: {err:?}");
+                }
+                _ => {}
+            }
             handle.busy.store(false, Ordering::SeqCst);
             handle.emit(AppEvent::UpdateStatusChanged {
                 status,
@@ -934,6 +962,11 @@ impl UpdaterHandle {
         let handle = self.clone();
         thread::spawn(move || {
             let ver = info.version.clone();
+            log::info!(
+                target: "updater",
+                "starting update download: v{ver} from {}",
+                info.download_url
+            );
             handle.emit(AppEvent::UpdateStatusChanged {
                 status: UpdateStatus::Downloading {
                     version: ver.clone(),
@@ -977,6 +1010,7 @@ impl UpdaterHandle {
                     );
 
                     if let Err(err) = dl_res {
+                        log::warn!(target: "updater", "update package download failed: {err:?}");
                         let _ = fs::remove_file(&pkg_path);
                         handle.busy.store(false, Ordering::SeqCst);
                         handle.emit(AppEvent::UpdateStatusChanged {
@@ -1032,6 +1066,7 @@ impl UpdaterHandle {
                 );
 
                 if let Err(err) = dl_res {
+                    log::warn!(target: "updater", "update download failed: {err:?}");
                     handle.busy.store(false, Ordering::SeqCst);
                     handle.emit(AppEvent::UpdateStatusChanged {
                         status: UpdateStatus::Error(err),
@@ -1078,6 +1113,7 @@ impl UpdaterHandle {
                 );
 
                 if let Err(err) = dl_res {
+                    log::warn!(target: "updater", "update download failed: {err:?}");
                     handle.busy.store(false, Ordering::SeqCst);
                     handle.emit(AppEvent::UpdateStatusChanged {
                         status: UpdateStatus::Error(err),
@@ -1104,6 +1140,7 @@ impl UpdaterHandle {
                         });
                     }
                     Err(err) => {
+                        log::warn!(target: "updater", "portable ZIP install failed: {err:?}");
                         handle.busy.store(false, Ordering::SeqCst);
                         handle.emit(AppEvent::UpdateStatusChanged {
                             status: UpdateStatus::Error(err),
@@ -1115,6 +1152,7 @@ impl UpdaterHandle {
                 return;
             }
 
+            log::warn!(target: "updater", "no compatible release asset found for v{ver}");
             handle.busy.store(false, Ordering::SeqCst);
             handle.emit(AppEvent::UpdateStatusChanged {
                 status: UpdateStatus::Error(UpdateErrorKind::AssetNotFound),

@@ -116,6 +116,7 @@ pub fn start_lyrics_service(notify_hwnd: HWND, event_tx: Sender<AppEvent>) -> Ly
                 if let Some(ref path) = cache_path {
                     if let Ok(content) = fs::read_to_string(path) {
                         if let Some(parsed) = parse_lrc(&content) {
+                            log::debug!(target: "lyrics", "lyrics cache hit for {}", req.track_key);
                             if req.generation == gen_worker.load(Ordering::SeqCst) {
                                 send_lyrics(
                                     hwnd_bits,
@@ -155,8 +156,11 @@ pub fn start_lyrics_service(notify_hwnd: HWND, event_tx: Sender<AppEvent>) -> Ly
                         if let Some(parsed) = parse_lrc(&raw) {
                             if let (Some(ref dir), Some(ref path)) = (&cache_dir, &cache_path) {
                                 let _ = fs::create_dir_all(dir);
-                                let _ = fs::write(path, raw);
+                                if let Err(err) = fs::write(path, &raw) {
+                                    log::warn!(target: "lyrics", "failed to write lyrics cache: {err}");
+                                }
                             }
+                            log::debug!(target: "lyrics", "lyrics fetched for {}", req.track_key);
                             send_lyrics(
                                 hwnd_bits,
                                 &event_tx,
@@ -164,16 +168,19 @@ pub fn start_lyrics_service(notify_hwnd: HWND, event_tx: Sender<AppEvent>) -> Ly
                                 Some(Arc::new(parsed)),
                             );
                         } else {
+                            log::warn!(target: "lyrics", "failed to parse LRC response for {}", req.track_key);
                             not_found.insert(req.track_key.clone());
                             send_lyrics(hwnd_bits, &event_tx, req.track_key, None);
                         }
                     }
                     FetchOutcome::NotFound => {
+                        log::debug!(target: "lyrics", "no lyrics found for {}", req.track_key);
                         not_found.insert(req.track_key.clone());
                         send_lyrics(hwnd_bits, &event_tx, req.track_key, None);
                     }
                     FetchOutcome::TransientError => {
                         // Do not poison `not_found` on network/timeout/5xx errors so later plays retry.
+                        log::warn!(target: "lyrics", "lyrics fetch failed temporarily for {}", req.track_key);
                         send_lyrics(hwnd_bits, &event_tx, req.track_key, None);
                     }
                 }
@@ -345,6 +352,7 @@ fn winhttp_get_https(host: &str, path: &str) -> FetchOutcome {
             0,
         );
         if h_session.is_null() {
+            log::debug!(target: "lyrics", "WinHttpOpen failed for {host}");
             return FetchOutcome::TransientError;
         }
         let _ = WinHttpSetTimeouts(h_session, 3_000, 3_000, 5_000, 8_000);
@@ -352,6 +360,7 @@ fn winhttp_get_https(host: &str, path: &str) -> FetchOutcome {
         let host_w = to_wide_null(host);
         let h_connect = WinHttpConnect(h_session, PCWSTR(host_w.as_ptr()), 443, 0);
         if h_connect.is_null() {
+            log::debug!(target: "lyrics", "WinHttpConnect failed for {host}");
             let _ = WinHttpCloseHandle(h_session);
             return FetchOutcome::TransientError;
         }
@@ -392,10 +401,12 @@ fn winhttp_get_https(host: &str, path: &str) -> FetchOutcome {
             .is_ok();
 
             if !status_ok {
+                log::debug!(target: "lyrics", "LRCLIB status query failed for {host}");
                 FetchOutcome::TransientError
             } else if status_code == 404 {
                 FetchOutcome::NotFound
             } else if status_code != 200 {
+                log::debug!(target: "lyrics", "LRCLIB {host} returned HTTP {status_code}");
                 FetchOutcome::TransientError
             } else {
                 let mut bytes = Vec::with_capacity(4096);
