@@ -5,8 +5,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, WPARAM};
 use windows::Win32::Media::Audio::{
-    eMultimedia, eRender, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator,
-    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
+    eRender, IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceEnumerator,
+    MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
+    AUDCLNT_STREAMFLAGS_LOOPBACK, DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
@@ -22,7 +23,7 @@ const FRAME_MS: u64 = 1000 / TARGET_FPS as u64;
 const FFT_SIZE: usize = 2048;
 const MIN_FREQ_HZ: f32 = 40.0;
 const MAX_FREQ_HZ: f32 = 8000.0;
-const MIN_DB: f32 = -55.0;
+const MIN_DB: f32 = -60.0;
 const MAX_DB: f32 = -5.0;
 /// Coherent gain of the 4-term Blackman-Harris window used for the FFT.
 const WINDOW_COHERENT_GAIN: f32 = 0.35875;
@@ -70,12 +71,11 @@ pub fn start_visualizer_service(notify_hwnd: HWND, event_tx: Sender<AppEvent>) -
 fn run_worker(rx: Receiver<VisualizerCommand>, hwnd_bits: isize, event_tx: Sender<AppEvent>) {
     let mut enabled = false;
     let mut use_synthetic = false;
-    let mut capture: Option<LoopbackCapture> = None;
+    let mut captures = CaptureSet::new();
     let mut levels = [0.0f32; BAR_COUNT];
     let mut phase = 0.0f32;
     let mut had_content = false;
     let mut init_failures = 0u32;
-    let mut empty_ticks = 0u32;
 
     loop {
         if !enabled {
@@ -86,12 +86,11 @@ fn run_worker(rx: Receiver<VisualizerCommand>, hwnd_bits: isize, event_tx: Sende
                 }) => {
                     enabled = true;
                     use_synthetic = synthetic;
-                    capture = None;
+                    captures.clear();
                     levels = [0.0; BAR_COUNT];
                     phase = 0.0;
                     had_content = false;
                     init_failures = 0;
-                    empty_ticks = 0;
                 }
                 Ok(VisualizerCommand::Set { enabled: false, .. }) => {}
                 Err(_) => break,
@@ -111,7 +110,7 @@ fn run_worker(rx: Receiver<VisualizerCommand>, hwnd_bits: isize, event_tx: Sende
                         break;
                     }
                     if synthetic && !use_synthetic {
-                        capture = None;
+                        captures.clear();
                         use_synthetic = true;
                         init_failures = 0;
                     }
@@ -125,7 +124,7 @@ fn run_worker(rx: Receiver<VisualizerCommand>, hwnd_bits: isize, event_tx: Sende
         }
         if stop {
             enabled = false;
-            capture = None;
+            captures.clear();
             use_synthetic = false;
             levels = [0.0; BAR_COUNT];
             had_content = false;
@@ -136,49 +135,22 @@ fn run_worker(rx: Receiver<VisualizerCommand>, hwnd_bits: isize, event_tx: Sende
         let current = if use_synthetic {
             phase += 1.0 / TARGET_FPS as f32;
             synthetic_levels(phase)
-        } else if let Some(cap) = capture.as_mut() {
-            match cap.capture_levels() {
-                Ok(0) => {
-                    empty_ticks += 1;
-                    if empty_ticks > TARGET_FPS * 2 {
-                        // No packets for ~2 s: the default endpoint may have changed
-                        // or the stream may have stalled. Recreate on the next tick.
-                        capture = None;
-                        empty_ticks = 0;
-                    }
-                    [0.0; BAR_COUNT]
-                }
-                Ok(_) => {
-                    empty_ticks = 0;
-                    cap.last_levels
-                }
-                Err(()) => {
-                    capture = None;
-                    empty_ticks = 0;
-                    [0.0; BAR_COUNT]
-                }
-            }
         } else {
-            empty_ticks = 0;
-            match unsafe { LoopbackCapture::new() } {
-                Ok(mut c) => {
-                    let out = match c.capture_levels() {
-                        Ok(_) => c.last_levels,
-                        Err(()) => [0.0; BAR_COUNT],
-                    };
-                    init_failures = 0;
-                    capture = Some(c);
-                    out
+            if captures.due_for_refresh() {
+                captures.refresh();
+            }
+            if captures.is_empty() {
+                init_failures += 1;
+                if init_failures > TARGET_FPS / 2 {
+                    // No usable render endpoint: fall back to a subtle synthetic
+                    // animation instead of polling in vain.
+                    use_synthetic = true;
                 }
-                Err(_) => {
-                    init_failures += 1;
-                    if init_failures >= 3 {
-                        // Audio endpoint unavailable: gracefully fall back to a
-                        // subtle synthetic visualizer instead of polling in vain.
-                        use_synthetic = true;
-                    }
-                    [0.0; BAR_COUNT]
-                }
+                [0.0; BAR_COUNT]
+            } else {
+                init_failures = 0;
+                let (_frames, out) = captures.capture_levels();
+                out
             }
         };
 
@@ -241,6 +213,7 @@ enum SampleFormat {
 }
 
 struct LoopbackCapture {
+    device_id: String,
     client: IAudioClient,
     capture: IAudioCaptureClient,
     format: SampleFormat,
@@ -250,14 +223,12 @@ struct LoopbackCapture {
     ring_pos: usize,
     scratch_re: Vec<f32>,
     scratch_im: Vec<f32>,
+    has_signal: bool,
     last_levels: [f32; BAR_COUNT],
 }
 
 impl LoopbackCapture {
-    unsafe fn new() -> windows::core::Result<Self> {
-        let enumerator: IMMDeviceEnumerator =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let device = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
+    unsafe fn new_for_device(device: &IMMDevice, device_id: String) -> windows::core::Result<Self> {
         let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
         let mix_ptr = client.GetMixFormat()?;
         if mix_ptr.is_null() {
@@ -304,6 +275,7 @@ impl LoopbackCapture {
         client.Start()?;
 
         Ok(Self {
+            device_id,
             client,
             capture,
             format,
@@ -313,11 +285,15 @@ impl LoopbackCapture {
             ring_pos: 0,
             scratch_re: vec![0.0; FFT_SIZE],
             scratch_im: vec![0.0; FFT_SIZE],
+            has_signal: false,
             last_levels: [0.0; BAR_COUNT],
         })
     }
 
     fn push_sample(&mut self, sample: f32) {
+        if sample != 0.0 {
+            self.has_signal = true;
+        }
         self.ring[self.ring_pos] = sample;
         self.ring_pos = (self.ring_pos + 1) % FFT_SIZE;
     }
@@ -353,16 +329,19 @@ impl LoopbackCapture {
                 }
             } else {
                 let channels = self.channels;
+                // Downmix the front L/R pair; virtual 7.1 devices often leave the
+                // remaining channels silent, which would otherwise dilute the level.
+                let mix_channels = channels.min(2).max(1);
                 match self.format {
                     SampleFormat::F32 => {
                         let ptr = data as *const f32;
                         for f in 0..frames as usize {
                             let base = f * channels;
                             let mut sum = 0.0f32;
-                            for c in 0..channels {
+                            for c in 0..mix_channels {
                                 sum += *ptr.add(base + c);
                             }
-                            self.push_sample(sum / channels as f32);
+                            self.push_sample(sum / mix_channels as f32);
                         }
                     }
                     SampleFormat::I16 => {
@@ -370,10 +349,10 @@ impl LoopbackCapture {
                         for f in 0..frames as usize {
                             let base = f * channels;
                             let mut sum = 0.0f32;
-                            for c in 0..channels {
+                            for c in 0..mix_channels {
                                 sum += *ptr.add(base + c) as f32 / 32768.0;
                             }
-                            self.push_sample(sum / channels as f32);
+                            self.push_sample(sum / mix_channels as f32);
                         }
                     }
                     SampleFormat::I32 => {
@@ -381,10 +360,10 @@ impl LoopbackCapture {
                         for f in 0..frames as usize {
                             let base = f * channels;
                             let mut sum = 0.0f32;
-                            for c in 0..channels {
+                            for c in 0..mix_channels {
                                 sum += *ptr.add(base + c) as f32 / 2_147_483_648.0;
                             }
-                            self.push_sample(sum / channels as f32);
+                            self.push_sample(sum / mix_channels as f32);
                         }
                     }
                 }
@@ -396,9 +375,11 @@ impl LoopbackCapture {
     }
 
     fn capture_levels(&mut self) -> Result<usize, ()> {
+        self.has_signal = false;
         let frames = unsafe { self.drain_packets() }?;
-        if frames == 0 {
-            return Ok(0);
+        if frames == 0 || !self.has_signal {
+            self.last_levels = [0.0; BAR_COUNT];
+            return Ok(frames);
         }
         let denom = (FFT_SIZE as f32 - 1.0).max(1.0);
         for i in 0..FFT_SIZE {
@@ -412,6 +393,119 @@ impl LoopbackCapture {
         fft_in_place(&mut self.scratch_re, &mut self.scratch_im);
         self.last_levels = compute_bands(&self.scratch_re, &self.scratch_im, self.sample_rate);
         Ok(frames)
+    }
+}
+
+unsafe fn device_id(device: &IMMDevice) -> String {
+    match device.GetId() {
+        Ok(p) => {
+            let mut len = 0usize;
+            while *p.0.add(len) != 0 {
+                len += 1;
+            }
+            let id = String::from_utf16_lossy(std::slice::from_raw_parts(p.0, len));
+            CoTaskMemFree(Some(p.0 as *const _));
+            id
+        }
+        Err(_) => String::new(),
+    }
+}
+
+/// Captures audio from every active render endpoint simultaneously.
+/// Per-app output routing (e.g. SteelSeries Sonar, HyperX headphones plus a
+/// virtual sink) can send media playback to a non-default endpoint, so relying
+/// only on the default device produces silent bars. Combining all active
+/// endpoints guarantees the audio being heard is represented.
+struct CaptureSet {
+    endpoints: Vec<LoopbackCapture>,
+    next_refresh: Instant,
+}
+
+impl CaptureSet {
+    fn new() -> Self {
+        Self {
+            endpoints: Vec::new(),
+            next_refresh: Instant::now(),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.endpoints.clear();
+        self.next_refresh = Instant::now();
+    }
+
+    fn is_empty(&self) -> bool {
+        self.endpoints.is_empty()
+    }
+
+    fn due_for_refresh(&self) -> bool {
+        Instant::now() >= self.next_refresh
+    }
+
+    fn refresh(&mut self) {
+        let mut active: Vec<(String, IMMDevice)> = Vec::new();
+        unsafe {
+            if let Ok(enumerator) = CoCreateInstance::<_, IMMDeviceEnumerator>(
+                &MMDeviceEnumerator,
+                None,
+                CLSCTX_ALL,
+            ) {
+                if let Ok(collection) = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) {
+                    if let Ok(count) = collection.GetCount() {
+                        for i in 0..count {
+                            if let Ok(device) = collection.Item(i) {
+                                let id = device_id(&device);
+                                if !id.is_empty() {
+                                    active.push((id, device));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut old = std::mem::take(&mut self.endpoints);
+        let mut next = Vec::with_capacity(active.len());
+        for (id, device) in active {
+            if let Some(pos) = old.iter().position(|c| c.device_id == id) {
+                let cap = old.swap_remove(pos);
+                next.push(cap);
+            } else if let Ok(cap) = unsafe { LoopbackCapture::new_for_device(&device, id.clone()) } {
+                next.push(cap);
+            }
+        }
+        self.endpoints = next;
+        let interval = if self.endpoints.is_empty() {
+            Duration::from_millis(500)
+        } else {
+            Duration::from_millis(2000)
+        };
+        self.next_refresh = Instant::now() + interval;
+    }
+
+    fn capture_levels(&mut self) -> (usize, [f32; BAR_COUNT]) {
+        let mut total_frames = 0usize;
+        let mut combined = [0.0f32; BAR_COUNT];
+        let mut i = 0usize;
+        while i < self.endpoints.len() {
+            match self.endpoints[i].capture_levels() {
+                Ok(frames) => {
+                    total_frames += frames;
+                    for band in 0..BAR_COUNT {
+                        let value = self.endpoints[i].last_levels[band];
+                        if value > combined[band] {
+                            combined[band] = value;
+                        }
+                    }
+                    i += 1;
+                }
+                Err(()) => {
+                    self.endpoints.remove(i);
+                }
+            }
+        }
+        (total_frames, combined)
     }
 }
 

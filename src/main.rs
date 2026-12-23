@@ -1130,7 +1130,12 @@ impl AppState {
                         && self.track.is_playing
                     {
                         self.visualizer_levels = levels;
-                        self.render_inner(false);
+                        // When the animation timer is already driving taskbar redraws
+                        // (e.g. the playback progress bar), the next tick picks up the
+                        // latest levels without rendering twice per frame.
+                        if !self.anim_timer_on {
+                            self.render_inner(false);
+                        }
                     }
                 }
             }

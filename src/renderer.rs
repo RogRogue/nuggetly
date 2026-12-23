@@ -1414,18 +1414,18 @@ fn draw_taskbar_visualizer(
     let slot_right = m.next_rect().right;
     let slot_w = (slot_right - slot_left).max(1.0);
     let pad_x = if m.compact { 2.0 } else { 3.0 };
-    let gap = if m.compact { 1.5 } else { 2.0 };
+    let gap = if m.compact { 1.8 } else { 2.4 };
     let usable = (slot_w - pad_x * 2.0).max(1.0);
     let n = crate::visualizer::BAR_COUNT as f32;
-    let max_bar_w = if m.compact { 3.2 } else { 4.5 };
+    let max_bar_w = if m.compact { 3.4 } else { 4.8 };
     let min_bar_w = if m.compact { 1.6 } else { 2.0 };
     let bar_w = ((usable - gap * (n - 1.0)) / n).clamp(min_bar_w, max_bar_w);
     let total_w = n * bar_w + (n - 1.0) * gap;
     let start_x = slot_left + (slot_w - total_w) * 0.5;
     let max_h = if m.compact {
-        (m.height_dip * 0.46).clamp(8.0, 16.0)
+        (m.height_dip * 0.55).clamp(9.0, 18.0)
     } else {
-        (m.height_dip * 0.58).clamp(10.0, 24.0)
+        (m.height_dip * 0.62).clamp(12.0, 26.0)
     };
     let min_h = if m.compact { 2.0 } else { 2.6 };
     let peak = levels.iter().copied().fold(0.0f32, f32::max);
@@ -1436,7 +1436,8 @@ fn draw_taskbar_visualizer(
     };
     unsafe {
         for (i, level) in levels.iter().enumerate() {
-            let v = level.clamp(0.0, 1.0);
+            // Gamma-expand so quiet/mid bands still read clearly in the taskbar.
+            let v = level.clamp(0.0, 1.0).powf(0.6);
             let h = min_h + (max_h - min_h) * v;
             let x = start_x + i as f32 * (bar_w + gap);
             let top = (m.height_dip - h) * 0.5;
