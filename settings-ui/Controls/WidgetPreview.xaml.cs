@@ -241,8 +241,9 @@ public partial class WidgetPreview : UserControl
         }
 
         // Static bar heights: the preview represents the visualizer without animating,
-        // so the settings window stays idle when nothing is being configured.
-        double[] levels = { 0.16, 0.30, 0.48, 0.66, 0.82, 0.82, 0.66, 0.48, 0.30, 0.16 };
+        // so the settings window stays idle when nothing is being configured. Heights
+        // are uneven so it reads as an audio spectrum instead of a smooth hill.
+        double[] levels = { 0.34, 0.78, 0.46, 0.92, 0.60, 0.28, 0.84, 0.50, 0.68, 0.38 };
 
         double peak = 0;
         foreach (double level in levels)
