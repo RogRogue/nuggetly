@@ -79,6 +79,7 @@ pub(crate) unsafe extern "system" fn widget_wndproc(
             WM_MBUTTONUP => {
                 if app.preview_mode {
                     app.track.is_playing = !app.track.is_playing;
+                    app.update_visualizer_state();
                 } else if let Some(ref s) = app.smtc {
                     s.send(SmtcCommand::TogglePlayPause);
                 }
@@ -125,8 +126,8 @@ pub(crate) unsafe extern "system" fn widget_wndproc(
                 if c1 {
                     app.refresh_widget_widths();
                 }
-                let effective_controls =
-                    app.widgets[idx].effective_show_controls(app.controls_enabled);
+                let effective_controls = app.widgets[idx]
+                    .effective_show_controls(app.controls_enabled, app.show_visualizer);
                 let c2 = app.widgets[idx].update_button_hover(x, y, effective_controls);
                 if c1 || c2 {
                     app.render_all();
@@ -143,8 +144,8 @@ pub(crate) unsafe extern "system" fn widget_wndproc(
             }
             WM_LBUTTONDOWN => {
                 let (x, y) = mouse_xy_dip(lparam, app.widgets[idx].scale);
-                let effective_controls =
-                    app.widgets[idx].effective_show_controls(app.controls_enabled);
+                let effective_controls = app.widgets[idx]
+                    .effective_show_controls(app.controls_enabled, app.show_visualizer);
                 if effective_controls {
                     let m = app.widgets[idx].metrics();
                     let prev_r = m.prev_rect();
@@ -171,8 +172,8 @@ pub(crate) unsafe extern "system" fn widget_wndproc(
                 let prev_r = m.prev_rect();
                 let play_r = m.play_rect();
                 let next_r = m.next_rect();
-                let effective_controls =
-                    app.widgets[idx].effective_show_controls(app.controls_enabled);
+                let effective_controls = app.widgets[idx]
+                    .effective_show_controls(app.controls_enabled, app.show_visualizer);
                 let was_prev = app.widgets[idx].press_prev;
                 let was_play = app.widgets[idx].press_play;
                 let was_next = app.widgets[idx].press_next;
@@ -189,6 +190,7 @@ pub(crate) unsafe extern "system" fn widget_wndproc(
                 } else if was_play && effective_controls && point_in_rect(x, y, play_r) {
                     if app.preview_mode {
                         app.track.is_playing = !app.track.is_playing;
+                        app.update_visualizer_state();
                     } else if let Some(ref s) = app.smtc {
                         s.send(SmtcCommand::TogglePlayPause);
                     }
@@ -242,7 +244,8 @@ pub(crate) unsafe extern "system" fn host_wndproc(
             WM_APP_TRACK_UPDATED
             | WM_APP_TIMELINE_UPDATED
             | WM_APP_LYRICS_UPDATED
-            | WM_APP_UPDATE_CHANGED => {
+            | WM_APP_UPDATE_CHANGED
+            | WM_APP_VISUALIZER_UPDATED => {
                 app.drain_events();
                 Some(LRESULT(0))
             }

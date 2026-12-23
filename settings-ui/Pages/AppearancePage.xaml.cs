@@ -51,6 +51,8 @@ public partial class AppearancePage : Page
                 (LyricsDesc, "lyrics_desc", "Display synchronized lyrics inside the taskbar widget."),
                 (ControlsTitle, "show_controls", "Show media controls"),
                 (ControlsDesc, "controls_desc", "Show previous, play/pause, and next buttons on the taskbar."),
+                (ShowVisualizerTitle, "show_visualizer", "Show visualizer"),
+                (ShowVisualizerDesc, "show_visualizer_desc", "Display a live audio visualizer instead of playback controls at rest; controls appear on hover."),
                 (CompactSingleLineTitle, "compact_single_line", "Single line in small mode"),
                 (CompactSingleLineDesc, "compact_single_line_desc", "Show the track title and artist together on a single line in compact layout."),
                 (ShowCoverTitle, "show_cover", "Show cover art"),
@@ -78,6 +80,8 @@ public partial class AppearancePage : Page
             _previewModel.IsLight = state.IsLight;
             _previewModel.ShowLyrics = state.ShowLyrics;
             _previewModel.ShowControls = state.ShowControls;
+            _previewModel.ShowVisualizer = state.ShowVisualizer;
+            _previewModel.ReducedMotion = state.ReducedMotion;
             _previewModel.ShowCover = state.ShowCover;
             _previewModel.ShowProgressBar = state.ShowProgressBar;
             _previewModel.BackgroundOpacity = Math.Clamp(state.BackgroundOpacity, 0, 100);
@@ -91,6 +95,9 @@ public partial class AppearancePage : Page
 
             LyricsToggle.IsChecked = state.ShowLyrics;
             ControlsToggle.IsChecked = state.ShowControls;
+            ControlsToggle.IsEnabled = !state.ShowVisualizer;
+            ControlsCard.Opacity = state.ShowVisualizer ? 0.55 : 1.0;
+            ShowVisualizerToggle.IsChecked = state.ShowVisualizer;
             bool smallActive = state.TaskbarStatus.CompactActive || state.CompactTaskbar == "always";
             CompactSingleLineToggle.IsChecked = state.CompactSingleLine;
             CompactSingleLineToggle.IsEnabled = smallActive;
@@ -144,6 +151,17 @@ public partial class AppearancePage : Page
         App.Ipc.SendAction(new { type = "toggleControls" });
     }
 
+    private void ShowVisualizerToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (Guarded) return;
+        bool on = ShowVisualizerToggle.IsChecked == true;
+        _previewModel.ShowVisualizer = on;
+        ControlsToggle.IsEnabled = !on;
+        ControlsCard.Opacity = on ? 0.55 : 1.0;
+        RefreshPreview();
+        App.Ipc.SendAction(new { type = "toggleVisualizer" });
+    }
+
     private void CompactSingleLineToggle_Toggled(object sender, RoutedEventArgs e)
     {
         if (Guarded) return;
@@ -170,7 +188,10 @@ public partial class AppearancePage : Page
 
     private void ReducedMotionToggle_Toggled(object sender, RoutedEventArgs e)
     {
-        if (!Guarded) App.Ipc.SendAction(new { type = "toggleReducedMotion" });
+        if (Guarded) return;
+        _previewModel.ReducedMotion = ReducedMotionToggle.IsChecked == true;
+        RefreshPreview();
+        App.Ipc.SendAction(new { type = "toggleReducedMotion" });
     }
 
     private void OpacitySlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)

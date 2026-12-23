@@ -19,6 +19,9 @@ public sealed class SettingsState
     [JsonPropertyName("showControls")]
     public bool ShowControls { get; set; } = true;
 
+    [JsonPropertyName("showVisualizer")]
+    public bool ShowVisualizer { get; set; }
+
     [JsonPropertyName("showCover")]
     public bool ShowCover { get; set; } = true;
 

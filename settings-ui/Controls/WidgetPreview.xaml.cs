@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
+using System.Windows.Threading;
 
 namespace NuggetySettings.Controls;
 
@@ -18,8 +19,10 @@ public sealed class WidgetPreviewModel
     public bool IsLight { get; set; }
     public bool ShowLyrics { get; set; } = true;
     public bool ShowControls { get; set; } = true;
+    public bool ShowVisualizer { get; set; }
     public bool ShowCover { get; set; } = true;
     public bool ShowProgressBar { get; set; } = true;
+    public bool ReducedMotion { get; set; }
     public int BackgroundOpacity { get; set; }
     public string AccentSource { get; set; } = "cover";
     public string AccentColor { get; set; } = "#0078D7";
@@ -31,9 +34,41 @@ public sealed class WidgetPreviewModel
 
 public partial class WidgetPreview : UserControl
 {
+    private const int VisualizerBarCount = 10;
+    private readonly DispatcherTimer _visualizerTimer;
+    private bool _previewLoaded;
+    private bool _visualizerOn;
+    private bool _visualizerCompact;
+    private bool _visualizerReducedMotion;
+    private Color _visualizerAccent = Colors.White;
+    private double _visualizerPhase;
+
     public WidgetPreview()
     {
+        _visualizerTimer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(33),
+        };
+        _visualizerTimer.Tick += (_, _) =>
+        {
+            _visualizerPhase += 1.0 / 30.0;
+            UpdateVisualizerBars();
+        };
         InitializeComponent();
+        for (int i = 0; i < VisualizerBarCount; i++)
+        {
+            VisualizerBars.Children.Add(new Border());
+        }
+        Loaded += (_, _) =>
+        {
+            _previewLoaded = true;
+            UpdateVisualizerTimer();
+        };
+        Unloaded += (_, _) =>
+        {
+            _previewLoaded = false;
+            UpdateVisualizerTimer();
+        };
     }
 
     public void UpdatePreview(WidgetPreviewModel m)
@@ -66,7 +101,9 @@ public partial class WidgetPreview : UserControl
 
         bool compact = m.Compact;
         bool singleLine = compact && m.SingleLine;
-        bool controls = m.ShowControls;
+        bool visualizer = m.ShowVisualizer;
+        bool controls = m.ShowControls && !visualizer;
+        bool trailing = controls || visualizer;
         bool cover = m.ShowCover;
         bool lyricsMode = m.ShowLyrics;
 
@@ -82,24 +119,24 @@ public partial class WidgetPreview : UserControl
         {
             if (singleLine)
             {
-                baseWidth = controls ? 212 : 148;
+                baseWidth = trailing ? 212 : 148;
             }
             else if (lyricsMode)
             {
-                baseWidth = controls ? 296 : 220;
+                baseWidth = trailing ? 296 : 220;
             }
             else
             {
-                baseWidth = controls ? 240 : 174;
+                baseWidth = trailing ? 240 : 174;
             }
         }
         else if (lyricsMode)
         {
-            baseWidth = controls ? 374 : 286;
+            baseWidth = trailing ? 374 : 286;
         }
         else
         {
-            baseWidth = controls ? 316 : 228;
+            baseWidth = trailing ? 316 : 228;
         }
         if (!cover)
         {
@@ -156,7 +193,7 @@ public partial class WidgetPreview : UserControl
             : null;
 
         double textLeft = cover ? (compact ? 4 : 10) : (compact ? 8 : 12);
-        double textRight = controls ? 8 : (compact ? 8 : 12);
+        double textRight = trailing ? 8 : (compact ? 8 : 12);
         TextStack.Margin = new Thickness(textLeft, 0, textRight, 0);
 
         double lineHeight = compact ? 12 : 16;
@@ -211,6 +248,80 @@ public partial class WidgetPreview : UserControl
         PlayIcon.Foreground = iconBrush;
         NextIcon.FontSize = iconSize;
         NextIcon.Foreground = iconBrush;
+
+        _visualizerOn = visualizer;
+        _visualizerCompact = compact;
+        _visualizerReducedMotion = m.ReducedMotion;
+        _visualizerAccent = ResolveAccent(m);
+        VisualizerPanel.Visibility = visualizer ? Visibility.Visible : Visibility.Collapsed;
+        VisualizerPanel.Margin = new Thickness(0, 0, compact ? 4 : 5, 0);
+        VisualizerPanel.Width = compact ? 64 : 88;
+        VisualizerBars.Height = compact ? 15 : 22;
+        UpdateVisualizerBars();
+        UpdateVisualizerTimer();
+    }
+
+    private void UpdateVisualizerTimer()
+    {
+        bool run = _previewLoaded && _visualizerOn && !_visualizerReducedMotion;
+        if (_visualizerTimer.IsEnabled != run)
+        {
+            _visualizerTimer.IsEnabled = run;
+        }
+    }
+
+    private void UpdateVisualizerBars()
+    {
+        if (VisualizerBars.Children.Count != VisualizerBarCount)
+        {
+            return;
+        }
+
+        double[] levels = new double[VisualizerBarCount];
+        if (_visualizerReducedMotion)
+        {
+            double[] staticLevels = { 0.16, 0.30, 0.48, 0.66, 0.82, 0.82, 0.66, 0.48, 0.30, 0.16 };
+            Array.Copy(staticLevels, levels, VisualizerBarCount);
+        }
+        else
+        {
+            double mid = (VisualizerBarCount - 1) * 0.5;
+            double half = VisualizerBarCount * 0.5;
+            for (int i = 0; i < VisualizerBarCount; i++)
+            {
+                double p = i;
+                double wave = 0.42
+                    + 0.22 * Math.Sin(_visualizerPhase * 2.1 + p * 0.55)
+                    + 0.14 * Math.Sin(_visualizerPhase * 3.7 - p * 0.92)
+                    + 0.08 * Math.Sin(_visualizerPhase * 5.3 + p * 1.31);
+                double center = 1.0 - Math.Min(1.0, Math.Abs(p - mid) / half);
+                levels[i] = Math.Clamp(wave * (0.55 + 0.45 * center), 0.08, 0.92);
+            }
+        }
+
+        double peak = 0;
+        foreach (double level in levels)
+        {
+            peak = Math.Max(peak, level);
+        }
+        double maxHeight = _visualizerCompact ? 14 : 22;
+        double minHeight = _visualizerCompact ? 2 : 2.5;
+        double barWidth = _visualizerCompact ? 2.5 : 4.0;
+        double gapHalf = _visualizerCompact ? 0.75 : 1.0;
+        Brush brush = Solid(Ink(_visualizerAccent, peak < 0.02 ? 0.42 : 0.95));
+
+        for (int i = 0; i < VisualizerBarCount; i++)
+        {
+            if (VisualizerBars.Children[i] is not Border bar)
+            {
+                continue;
+            }
+            bar.Width = barWidth;
+            bar.Height = minHeight + (maxHeight - minHeight) * Math.Clamp(levels[i], 0.0, 1.0);
+            bar.Margin = new Thickness(gapHalf, 0, gapHalf, 0);
+            bar.CornerRadius = new CornerRadius(barWidth / 2.0);
+            bar.Background = brush;
+        }
     }
 
     private static Color ResolveAccent(WidgetPreviewModel m)

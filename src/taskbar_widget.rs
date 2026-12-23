@@ -60,6 +60,7 @@ pub struct TaskbarWidget {
     pub compact_single_line: bool,
     pub show_cover: bool,
     pub show_progress_bar: bool,
+    pub show_visualizer: bool,
     pub background_opacity: u32,
     pub hidden_for_fullscreen: bool,
     pub position: WidgetPosition,
@@ -169,6 +170,7 @@ impl TaskbarWidget {
                 compact_single_line: false,
                 show_cover: true,
                 show_progress_bar: true,
+                show_visualizer: false,
                 background_opacity: 0,
                 hidden_for_fullscreen: false,
                 position: settings::get_widget_position(),
@@ -236,8 +238,10 @@ impl TaskbarWidget {
     }
 
     /// Controls are shown when enabled globally, or temporarily revealed while hovered.
-    pub fn effective_show_controls(&self, controls_enabled: bool) -> bool {
-        controls_enabled || self.is_hovered
+    /// When the visualizer is enabled, playback controls are hidden at rest and
+    /// revealed only on hover (the visualizer takes their slot at rest).
+    pub fn effective_show_controls(&self, controls_enabled: bool, show_visualizer: bool) -> bool {
+        effective_show_controls_for(controls_enabled, show_visualizer, self.is_hovered)
     }
 
     /// Horizontal offset of the rendered layout inside the wider hit surface.
@@ -557,6 +561,7 @@ impl TaskbarWidget {
         timed_lyric_ms: Option<i64>,
         is_light: bool,
         accent_rgb: Option<(f32, f32, f32)>,
+        visualizer_levels: [f32; crate::visualizer::BAR_COUNT],
         reduced_motion: bool,
         high_contrast: bool,
     ) -> bool {
@@ -587,7 +592,7 @@ impl TaskbarWidget {
         // When controls are disabled, hovering temporarily reveals them and expands the
         // widget, so the capsule must appear/vanish in the same frame as the buttons
         // and width change instead of fading in late.
-        let reveal_mode = !show_controls;
+        let reveal_mode = !show_controls || self.show_visualizer;
         if reduced_motion || reveal_mode {
             self.hover_alpha = if self.is_hovered { 1.0 } else { 0.0 };
             self.hover_anim_start = None;
@@ -643,8 +648,14 @@ impl TaskbarWidget {
             255
         };
 
-        let effective_controls = self.effective_show_controls(show_controls);
+        let effective_controls = self.effective_show_controls(show_controls, self.show_visualizer);
+        let show_visualizer = self.show_visualizer && !effective_controls;
         let single_line = self.single_line();
+        let visualizer_levels = if reduced_motion {
+            crate::visualizer::static_levels()
+        } else {
+            visualizer_levels
+        };
 
         needs_anim |= draw_taskbar_widget(
             ctx,
@@ -664,6 +675,8 @@ impl TaskbarWidget {
                 duration_ms,
                 hover_alpha: self.hover_alpha,
                 show_controls: effective_controls,
+                show_visualizer,
+                visualizer_levels,
                 hover_prev: self.hover_prev,
                 press_prev: self.press_prev,
                 hover_play: self.hover_play,
@@ -714,6 +727,18 @@ impl Drop for TaskbarWidget {
                 let _ = DestroyWindow(self.hwnd);
             }
         }
+    }
+}
+
+pub fn effective_show_controls_for(
+    controls_enabled: bool,
+    show_visualizer: bool,
+    is_hovered: bool,
+) -> bool {
+    if show_visualizer {
+        is_hovered
+    } else {
+        controls_enabled || is_hovered
     }
 }
 
@@ -868,6 +893,21 @@ mod tests {
 
     fn fake_hwnd(id: usize) -> HWND {
         HWND(id as *mut std::ffi::c_void)
+    }
+
+    #[test]
+    fn effective_show_controls_respects_visualizer_and_hover() {
+        // Visualizer OFF keeps the existing behavior unchanged.
+        assert!(effective_show_controls_for(true, false, false));
+        assert!(effective_show_controls_for(true, false, true));
+        assert!(!effective_show_controls_for(false, false, false));
+        assert!(effective_show_controls_for(false, false, true));
+
+        // Visualizer ON: controls hidden at rest, revealed only on hover.
+        assert!(!effective_show_controls_for(true, true, false));
+        assert!(!effective_show_controls_for(false, true, false));
+        assert!(effective_show_controls_for(true, true, true));
+        assert!(effective_show_controls_for(false, true, true));
     }
 
     #[test]

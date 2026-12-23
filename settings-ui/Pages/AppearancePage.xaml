@@ -37,7 +37,7 @@
             <ui:ToggleSwitch x:Name="LyricsToggle" Checked="LyricsToggle_Toggled" Unchecked="LyricsToggle_Toggled" />
         </ui:CardControl>
 
-        <ui:CardControl Icon="{ui:SymbolIcon PlayCircle24}" Margin="0,0,0,4">
+        <ui:CardControl x:Name="ControlsCard" Icon="{ui:SymbolIcon PlayCircle24}" Margin="0,0,0,4">
             <ui:CardControl.Header>
                 <StackPanel>
                     <TextBlock x:Name="ControlsTitle" Text="Show media controls" FontSize="14" />
@@ -45,6 +45,16 @@
                 </StackPanel>
             </ui:CardControl.Header>
             <ui:ToggleSwitch x:Name="ControlsToggle" Checked="ControlsToggle_Toggled" Unchecked="ControlsToggle_Toggled" />
+        </ui:CardControl>
+
+        <ui:CardControl Icon="{ui:SymbolIcon PlayCircle24}" Margin="0,0,0,4">
+            <ui:CardControl.Header>
+                <StackPanel>
+                    <TextBlock x:Name="ShowVisualizerTitle" Text="Show visualizer" FontSize="14" />
+                    <TextBlock x:Name="ShowVisualizerDesc" Text="Display a live audio visualizer instead of playback controls at rest; controls appear on hover." FontSize="12" Opacity="0.65" TextWrapping="Wrap" />
+                </StackPanel>
+            </ui:CardControl.Header>
+            <ui:ToggleSwitch x:Name="ShowVisualizerToggle" Checked="ShowVisualizerToggle_Toggled" Unchecked="ShowVisualizerToggle_Toggled" />
         </ui:CardControl>
 
         <ui:CardControl x:Name="CompactSingleLineCard" Icon="{ui:SymbolIcon TextAlignLeft24}" Margin="0,0,0,4">

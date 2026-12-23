@@ -10,6 +10,7 @@ pub const WM_APP_LYRICS_UPDATED: u32 = WM_APP + 12;
 pub const WM_APP_UPDATE_CHANGED: u32 = WM_APP + 13;
 pub const WM_APP_SHOW_SETTINGS: u32 = WM_APP + 14;
 pub const WM_APP_SETTINGS_IPC: u32 = WM_APP + 15;
+pub const WM_APP_VISUALIZER_UPDATED: u32 = WM_APP + 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum RepeatMode {
@@ -125,6 +126,7 @@ pub enum AppEvent {
         exe_path: std::path::PathBuf,
         args: Vec<String>,
     },
+    VisualizerLevels([f32; crate::visualizer::BAR_COUNT]),
 }
 
 pub fn format_time_ms(ms: i64) -> String {

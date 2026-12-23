@@ -157,6 +157,20 @@
                                             VerticalAlignment="Center" />
                                     </Border>
                                 </StackPanel>
+                                <Grid
+                                    x:Name="VisualizerPanel"
+                                    Grid.Column="2"
+                                    Width="88"
+                                    VerticalAlignment="Center"
+                                    Margin="0,0,5,0"
+                                    Visibility="Collapsed">
+                                    <StackPanel
+                                        x:Name="VisualizerBars"
+                                        Orientation="Horizontal"
+                                        Height="22"
+                                        HorizontalAlignment="Center"
+                                        VerticalAlignment="Center" />
+                                </Grid>
                             </Grid>
                             <Grid x:Name="ProgressLayer">
                                 <Border

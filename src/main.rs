@@ -13,6 +13,7 @@ mod state;
 mod taskbar_widget;
 mod tray;
 mod updater;
+mod visualizer;
 mod wndprocs;
 
 use flyout::{FlyoutDrag, FlyoutWindow, FLYOUT_WIDTH_DIP};
@@ -30,7 +31,8 @@ use smtc::{start_smtc_service, SmtcCommand, SmtcHandle};
 use state::{
     create_preview_album_art, to_wide_null, AppEvent, LyricLine, RepeatMode, SyncedLyrics,
     TrackInfo, WM_APP_LYRICS_UPDATED, WM_APP_SETTINGS_IPC, WM_APP_SHOW_SETTINGS,
-    WM_APP_TIMELINE_UPDATED, WM_APP_TRACK_UPDATED, WM_APP_UPDATE_CHANGED, WM_TRAY_ICON,
+    WM_APP_TIMELINE_UPDATED, WM_APP_TRACK_UPDATED, WM_APP_UPDATE_CHANGED,
+    WM_APP_VISUALIZER_UPDATED, WM_TRAY_ICON,
 };
 use std::cell::RefCell;
 use std::sync::mpsc::{self, Receiver};
@@ -48,6 +50,7 @@ use tray::{
     CMD_POS_RIGHT, CMD_REFRESH, CMD_SETTINGS, CMD_STARTUP, CMD_UPDATE,
 };
 use updater::{start_updater_service, UpdateInfo, UpdateStatus, UpdaterHandle};
+use visualizer::{start_visualizer_service, VisualizerHandle};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
@@ -103,6 +106,9 @@ struct AppState {
     smtc: Option<SmtcHandle>,
     lyrics_svc: Option<LyricsHandle>,
     updater: Option<UpdaterHandle>,
+    visualizer_svc: Option<VisualizerHandle>,
+    visualizer_levels: [f32; visualizer::BAR_COUNT],
+    visualizer_active: bool,
     update_status: UpdateStatus,
     last_update_check: Option<u64>,
     pending_restart: Option<(std::path::PathBuf, Vec<String>)>,
@@ -117,6 +123,7 @@ struct AppState {
     lyrics: Option<Arc<SyncedLyrics>>,
     lyrics_enabled: bool,
     controls_enabled: bool,
+    show_visualizer: bool,
     last_lyric_index: i32,
     bottom_text: String,
     bottom_is_instrumental: bool,
@@ -248,7 +255,33 @@ impl AppState {
             widget.position = self.position;
             widget.show_cover = self.appearance.show_cover;
             widget.show_progress_bar = self.appearance.show_progress_bar;
+            widget.show_visualizer = self.show_visualizer;
             widget.background_opacity = self.appearance.background_opacity;
+        }
+    }
+
+    /// Starts/stops the visualizer worker and resets its levels when it should be quiet.
+    /// Polling MUST stop when the setting is off, reduced motion is on, playback is
+    /// paused/stopped, or every widget is hidden (e.g. fullscreen hide).
+    fn update_visualizer_state(&mut self) {
+        let widget_visible = self
+            .widgets
+            .iter()
+            .any(|w| w.visible && !w.hidden_for_fullscreen);
+        let active = self.show_visualizer
+            && !self.appearance.reduced_motion
+            && self.track.is_active
+            && self.track.is_playing
+            && widget_visible;
+        if active == self.visualizer_active {
+            return;
+        }
+        self.visualizer_active = active;
+        if !active {
+            self.visualizer_levels = [0.0; visualizer::BAR_COUNT];
+        }
+        if let Some(ref svc) = self.visualizer_svc {
+            svc.set_enabled(active, self.preview_mode);
         }
     }
 
@@ -385,14 +418,19 @@ impl AppState {
         let cover_bytes = cover.as_ref().map(|a| a.as_slice());
         let lyrics = self.is_lyrics_mode();
         let show_controls = self.controls_enabled;
+        let show_visualizer = self.show_visualizer;
         let show_cover = self.appearance.show_cover;
         for widget in self.widgets.iter_mut() {
-            let effective_controls = widget.effective_show_controls(show_controls);
+            let effective_controls =
+                widget.effective_show_controls(show_controls, show_visualizer);
+            // In visualizer mode the trailing slot stays reserved at rest so the
+            // visualizer fits and hover reveals controls without resizing.
+            let trailing_slot = effective_controls || show_visualizer;
             let width = widget_width_dip(
                 widget.compact,
                 lyrics,
                 widget.single_line(),
-                effective_controls,
+                trailing_slot,
                 show_cover,
             );
             // Keep the surface/window wide enough for the controls-visible layout so
@@ -446,6 +484,7 @@ impl AppState {
                 self.set_progress_timer(false);
             }
         }
+        self.update_visualizer_state();
         if restored {
             self.refresh_widget_widths();
             self.sync_widget_layout();
@@ -504,6 +543,7 @@ impl AppState {
             self.apply_layout_mode(false);
         }
         self.sync_widget_layout();
+        self.update_visualizer_state();
         if list_changed || mode_changed {
             self.render_all();
         }
@@ -571,6 +611,7 @@ impl AppState {
                 self.bottom_timed_ms,
                 self.is_light_theme,
                 self.accent_rgb,
+                self.visualizer_levels,
                 self.appearance.reduced_motion,
                 self.high_contrast,
             );
@@ -641,6 +682,7 @@ impl AppState {
         self.settings_win.push_state(SettingsDrawParams {
             show_lyrics: self.lyrics_enabled,
             show_controls: self.controls_enabled,
+            show_visualizer: self.show_visualizer,
             show_cover: self.appearance.show_cover,
             show_progress_bar: self.appearance.show_progress_bar,
             reduced_motion: self.appearance.reduced_motion,
@@ -701,6 +743,16 @@ impl AppState {
                 self.handle_menu_cmd(CMD_CONTROLS);
                 self.push_settings_state();
             }
+            SettingsAction::ToggleVisualizer => {
+                self.show_visualizer = !self.show_visualizer;
+                settings::set_show_visualizer(self.show_visualizer);
+                self.sync_widget_appearance();
+                self.apply_layout_mode(false);
+                self.sync_widget_layout();
+                self.update_visualizer_state();
+                self.render_all();
+                self.push_settings_state();
+            }
             SettingsAction::ToggleShowCover => {
                 self.appearance.show_cover = !self.appearance.show_cover;
                 settings::set_show_cover(self.appearance.show_cover);
@@ -720,6 +772,7 @@ impl AppState {
             SettingsAction::ToggleReducedMotion => {
                 self.appearance.reduced_motion = !self.appearance.reduced_motion;
                 settings::set_reduced_motion(self.appearance.reduced_motion);
+                self.update_visualizer_state();
                 self.render_all();
                 self.push_settings_state();
             }
@@ -756,6 +809,7 @@ impl AppState {
                 settings::reset_all_settings();
                 self.lyrics_enabled = true;
                 self.controls_enabled = true;
+                self.show_visualizer = false;
                 self.position = WidgetPosition::Left;
                 self.taskbar_target = TaskbarTarget::Primary;
                 self.compact_taskbar_mode = CompactTaskbarMode::Auto;
@@ -769,6 +823,7 @@ impl AppState {
                 self.blocked_apps.clear();
                 self.appearance = AppearanceSettings::default();
                 self.sync_widget_appearance();
+                self.update_visualizer_state();
                 self.reconcile_widgets();
                 self.refresh_taskbar_mode();
                 self.apply_layout_mode(false);
@@ -797,6 +852,7 @@ impl AppState {
                     self.refresh_taskbar_mode();
                     self.apply_layout_mode(false);
                     self.sync_widget_layout();
+                    self.update_visualizer_state();
                     self.render_all();
                 }
                 self.push_settings_state();
@@ -970,6 +1026,7 @@ impl AppState {
                             widget.hide();
                         }
                         self.set_anim_timer(false);
+                        self.update_visualizer_state();
                         self.push_settings_state();
                         continue;
                     }
@@ -999,6 +1056,7 @@ impl AppState {
 
                     self.set_lyrics_timer(self.is_lyrics_mode() && self.track.is_playing);
                     self.set_progress_timer(self.flyout.visible && self.track.is_playing);
+                    self.update_visualizer_state();
                     self.push_settings_state();
                     self.render_all();
                 }
@@ -1015,6 +1073,7 @@ impl AppState {
                     if self.is_lyrics_mode() {
                         self.update_active_lyric(true);
                     }
+                    self.update_visualizer_state();
                     self.render_all();
                 }
                 AppEvent::LyricsLoaded { track_key, lyrics } => {
@@ -1061,6 +1120,17 @@ impl AppState {
                     self.pending_restart = Some((exe_path, args));
                     unsafe {
                         PostQuitMessage(0);
+                    }
+                }
+                AppEvent::VisualizerLevels(levels) => {
+                    if self.visualizer_active
+                        && self.show_visualizer
+                        && !self.appearance.reduced_motion
+                        && self.track.is_active
+                        && self.track.is_playing
+                    {
+                        self.visualizer_levels = levels;
+                        self.render_inner(false);
                     }
                 }
             }
@@ -1145,6 +1215,7 @@ impl AppState {
                 self.refresh_taskbar_mode();
                 self.apply_layout_mode(false);
                 self.sync_widget_layout();
+                self.update_visualizer_state();
                 self.render_all();
             }
             CMD_EXIT => unsafe {
@@ -1496,6 +1567,9 @@ fn main() {
     let preview_no_controls = args
         .iter()
         .any(|a| a.eq_ignore_ascii_case("--preview-no-controls"));
+    let preview_visualizer = args
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case("--preview-visualizer"));
     let preview_single_line = args
         .iter()
         .any(|a| a.eq_ignore_ascii_case("--preview-single-line"));
@@ -1603,6 +1677,11 @@ fn main() {
         } else {
             settings::get_show_controls()
         };
+        let show_visualizer = if preview_mode {
+            preview_visualizer || settings::get_show_visualizer()
+        } else {
+            settings::get_show_visualizer()
+        };
         let filter_enabled = settings::get_filter_enabled();
         let filter_mode = settings::get_filter_mode();
         let allowed_apps = settings::get_filter_apps();
@@ -1614,6 +1693,8 @@ fn main() {
         let language = settings::get_language();
         i18n::set_language_cache(language);
 
+        let visualizer_event_tx = event_tx.clone();
+        let visualizer_svc = Some(start_visualizer_service(host.hwnd, visualizer_event_tx));
         let (smtc, lyrics_svc, updater) = if preview_mode {
             (None, None, None)
         } else {
@@ -1686,6 +1767,9 @@ fn main() {
             smtc,
             lyrics_svc,
             updater,
+            visualizer_svc,
+            visualizer_levels: [0.0; visualizer::BAR_COUNT],
+            visualizer_active: false,
             update_status: initial_update_status,
             last_update_check,
             pending_restart: None,
@@ -1698,6 +1782,7 @@ fn main() {
             lyrics: None,
             lyrics_enabled,
             controls_enabled,
+            show_visualizer,
             last_lyric_index: -2,
             bottom_text: String::new(),
             bottom_is_instrumental: false,
@@ -1817,6 +1902,7 @@ fn main() {
                 let _ = state.settings_win.request_open();
             }
             state.set_lyrics_timer(true);
+            state.update_visualizer_state();
             state.render_all();
         }
 

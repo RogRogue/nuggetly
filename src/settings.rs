@@ -9,6 +9,7 @@ use windows::Win32::System::Registry::{
 const SETTINGS_KEY: &str = "Software\\Nuggety";
 const SHOW_LYRICS_VALUE: &str = "ShowLyrics";
 const SHOW_CONTROLS_VALUE: &str = "ShowControls";
+const SHOW_VISUALIZER_VALUE: &str = "ShowVisualizer";
 const SHOW_COVER_VALUE: &str = "ShowCover";
 const SHOW_PROGRESS_BAR_VALUE: &str = "ShowProgressBar";
 const REDUCED_MOTION_VALUE: &str = "ReducedMotion";
@@ -382,6 +383,16 @@ pub fn get_show_controls() -> bool {
 
 pub fn set_show_controls(enabled: bool) {
     write_dword(SHOW_CONTROLS_VALUE, if enabled { 1 } else { 0 });
+}
+
+pub fn get_show_visualizer() -> bool {
+    read_dword(SHOW_VISUALIZER_VALUE)
+        .map(|v| v != 0)
+        .unwrap_or(false)
+}
+
+pub fn set_show_visualizer(enabled: bool) {
+    write_dword(SHOW_VISUALIZER_VALUE, if enabled { 1 } else { 0 });
 }
 
 /// Default custom accent color: Windows blue RGB(0, 120, 215) -> COLORREF 0x00BBGGRR.

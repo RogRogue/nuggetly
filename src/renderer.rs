@@ -937,6 +937,8 @@ pub struct TaskbarDrawParams<'a> {
     pub duration_ms: i64,
     pub hover_alpha: f32,
     pub show_controls: bool,
+    pub show_visualizer: bool,
+    pub visualizer_levels: [f32; crate::visualizer::BAR_COUNT],
     pub hover_prev: bool,
     pub press_prev: bool,
     pub hover_play: bool,
@@ -1171,7 +1173,7 @@ pub fn draw_taskbar_widget(
 
         // Text viewport between cover and buttons
         let text_left = m.text_left();
-        let text_right = m.text_right(p.show_controls);
+        let text_right = m.text_right(p.show_controls || p.show_visualizer);
         let text_width = (text_right - text_left).max(10.0);
 
         // In single-line mode the volume HUD replaces the title row.
@@ -1380,6 +1382,8 @@ pub fn draw_taskbar_widget(
                 ink,
                 &palette,
             );
+        } else if p.show_visualizer {
+            draw_taskbar_visualizer(rt, &m, &palette, &p.visualizer_levels);
         }
 
         if p.show_progress_bar && p.is_playing && p.duration_ms > 0 {
@@ -1397,6 +1401,58 @@ pub fn draw_taskbar_widget(
     }
 
     needs_anim
+}
+
+/// FluentFlyout-style rounded vertical pill bars in the trailing control slot.
+fn draw_taskbar_visualizer(
+    rt: &ID2D1RenderTarget,
+    m: &TaskbarMetrics,
+    palette: &UiPalette,
+    levels: &[f32; crate::visualizer::BAR_COUNT],
+) {
+    let slot_left = m.prev_rect().left;
+    let slot_right = m.next_rect().right;
+    let slot_w = (slot_right - slot_left).max(1.0);
+    let pad_x = if m.compact { 2.0 } else { 3.0 };
+    let gap = if m.compact { 1.5 } else { 2.0 };
+    let usable = (slot_w - pad_x * 2.0).max(1.0);
+    let n = crate::visualizer::BAR_COUNT as f32;
+    let max_bar_w = if m.compact { 3.2 } else { 4.5 };
+    let min_bar_w = if m.compact { 1.6 } else { 2.0 };
+    let bar_w = ((usable - gap * (n - 1.0)) / n).clamp(min_bar_w, max_bar_w);
+    let total_w = n * bar_w + (n - 1.0) * gap;
+    let start_x = slot_left + (slot_w - total_w) * 0.5;
+    let max_h = if m.compact {
+        (m.height_dip * 0.46).clamp(8.0, 16.0)
+    } else {
+        (m.height_dip * 0.58).clamp(10.0, 24.0)
+    };
+    let min_h = if m.compact { 2.0 } else { 2.6 };
+    let peak = levels.iter().copied().fold(0.0f32, f32::max);
+    let bar_alpha = if peak < 0.02 { 0.42 } else { 0.95 };
+    let color = palette.accent(bar_alpha);
+    let Ok(brush) = solid_brush(rt, color) else {
+        return;
+    };
+    unsafe {
+        for (i, level) in levels.iter().enumerate() {
+            let v = level.clamp(0.0, 1.0);
+            let h = min_h + (max_h - min_h) * v;
+            let x = start_x + i as f32 * (bar_w + gap);
+            let top = (m.height_dip - h) * 0.5;
+            let rr = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: x,
+                    top,
+                    right: x + bar_w,
+                    bottom: top + h,
+                },
+                radiusX: bar_w * 0.5,
+                radiusY: bar_w * 0.5,
+            };
+            rt.FillRoundedRectangle(&rr, &brush);
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

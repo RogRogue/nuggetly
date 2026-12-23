@@ -59,6 +59,7 @@ pub enum SettingsAction {
     SelectTab(SettingsTab),
     ToggleLyrics,
     ToggleControls,
+    ToggleVisualizer,
     ToggleShowCover,
     ToggleShowProgressBar,
     ToggleReducedMotion,
@@ -108,6 +109,7 @@ pub fn parse_settings_action(raw: &str) -> Option<SettingsAction> {
         "setTab" => SettingsTab::from_str(msg.tab.as_deref()?).map(SettingsAction::SelectTab),
         "toggleLyrics" => Some(SettingsAction::ToggleLyrics),
         "toggleControls" => Some(SettingsAction::ToggleControls),
+        "toggleVisualizer" => Some(SettingsAction::ToggleVisualizer),
         "toggleShowCover" => Some(SettingsAction::ToggleShowCover),
         "toggleShowProgressBar" => Some(SettingsAction::ToggleShowProgressBar),
         "toggleReducedMotion" => Some(SettingsAction::ToggleReducedMotion),
@@ -229,6 +231,7 @@ pub fn format_taskbar_status_text(status: TaskbarStatusSnapshot, s: &i18n::Strin
 pub struct SettingsDrawParams<'a> {
     pub show_lyrics: bool,
     pub show_controls: bool,
+    pub show_visualizer: bool,
     pub show_cover: bool,
     pub show_progress_bar: bool,
     pub reduced_motion: bool,
@@ -478,6 +481,8 @@ impl SettingsWindow {
         for (k, v) in [
             ("show_lyrics", s.show_lyrics),
             ("show_controls", s.show_controls),
+            ("show_visualizer", s.show_visualizer),
+            ("show_visualizer_desc", s.show_visualizer_desc),
             ("show_cover", s.show_cover),
             ("show_cover_desc", s.show_cover_desc),
             ("show_progress_bar", s.show_progress_bar),
@@ -598,6 +603,7 @@ impl SettingsWindow {
             "version": env!("CARGO_PKG_VERSION"),
             "showLyrics": p.show_lyrics,
             "showControls": p.show_controls,
+            "showVisualizer": p.show_visualizer,
             "showCover": p.show_cover,
             "showProgressBar": p.show_progress_bar,
             "reducedMotion": p.reduced_motion,
@@ -784,6 +790,10 @@ mod tests {
         assert_eq!(
             parse_settings_action(r#"{"type":"toggleShowCover"}"#),
             Some(SettingsAction::ToggleShowCover)
+        );
+        assert_eq!(
+            parse_settings_action(r#"{"type":"toggleVisualizer"}"#),
+            Some(SettingsAction::ToggleVisualizer)
         );
         assert_eq!(
             parse_settings_action(r#"{"type":"toggleShowProgressBar"}"#),
