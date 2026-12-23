@@ -57,11 +57,28 @@ impl LyricsHandle {
     }
 }
 
+#[derive(Debug, PartialEq)]
 enum FetchOutcome {
     Found(String),
     NotFound,
     TransientError,
 }
+
+struct LyricsProvider {
+    host: &'static str,
+    supports_search: bool,
+}
+
+const LYRICS_PROVIDERS: &[LyricsProvider] = &[
+    LyricsProvider {
+        host: "lrclib.net",
+        supports_search: true,
+    },
+    LyricsProvider {
+        host: "clashgram.org",
+        supports_search: false,
+    },
+];
 
 #[derive(Deserialize)]
 struct LrcLibEntry {
@@ -112,27 +129,26 @@ pub fn start_lyrics_service(notify_hwnd: HWND, event_tx: Sender<AppEvent>) -> Ly
                     }
                 }
 
-                let outcome =
-                    match fetch_exact(&req.title, &req.artist, &req.album, req.duration_ms) {
-                        FetchOutcome::Found(raw) => FetchOutcome::Found(raw),
-                        first_err => {
-                            if req.generation != gen_worker.load(Ordering::SeqCst) {
-                                continue;
-                            }
-                            match fetch_search_fallback(&req.title, &req.artist, req.duration_ms) {
-                                FetchOutcome::Found(raw) => FetchOutcome::Found(raw),
-                                FetchOutcome::NotFound => match first_err {
-                                    FetchOutcome::TransientError => FetchOutcome::TransientError,
-                                    _ => FetchOutcome::NotFound,
-                                },
-                                FetchOutcome::TransientError => FetchOutcome::TransientError,
-                            }
+                let outcome = fetch_with_fallback(
+                    req.generation,
+                    || gen_worker.load(Ordering::SeqCst),
+                    |host, search| {
+                        if search {
+                            fetch_search_fallback(host, &req.title, &req.artist, req.duration_ms)
+                        } else {
+                            fetch_exact(
+                                host,
+                                &req.title,
+                                &req.artist,
+                                &req.album,
+                                req.duration_ms,
+                            )
                         }
-                    };
-
-                if req.generation != gen_worker.load(Ordering::SeqCst) {
+                    },
+                );
+                let Some(outcome) = outcome else {
                     continue;
-                }
+                };
 
                 match outcome {
                     FetchOutcome::Found(raw) => {
@@ -187,7 +203,64 @@ fn send_lyrics(
     }
 }
 
-fn fetch_exact(title: &str, artist: &str, album: &str, duration_ms: i64) -> FetchOutcome {
+fn fetch_with_fallback<G, F>(
+    generation: u64,
+    current_generation: G,
+    mut fetch: F,
+) -> Option<FetchOutcome>
+where
+    G: Fn() -> u64,
+    F: FnMut(&'static str, bool) -> FetchOutcome,
+{
+    let mut combined: Option<FetchOutcome> = None;
+    for provider in LYRICS_PROVIDERS {
+        if generation != current_generation() {
+            return None;
+        }
+        let mut outcome = fetch(provider.host, false);
+        if !matches!(outcome, FetchOutcome::Found(_)) && provider.supports_search {
+            if generation != current_generation() {
+                return None;
+            }
+            let search_outcome = fetch(provider.host, true);
+            outcome = combine_outcomes(outcome, search_outcome);
+        }
+        combined = Some(match combined {
+            Some(prev) => combine_outcomes(prev, outcome),
+            None => outcome,
+        });
+        if matches!(combined, Some(FetchOutcome::Found(_))) {
+            if generation != current_generation() {
+                return None;
+            }
+            return combined;
+        }
+    }
+    if generation != current_generation() {
+        return None;
+    }
+    combined
+}
+
+fn combine_outcomes(first: FetchOutcome, second: FetchOutcome) -> FetchOutcome {
+    match (first, second) {
+        (FetchOutcome::Found(raw), _) | (_, FetchOutcome::Found(raw)) => {
+            FetchOutcome::Found(raw)
+        }
+        (FetchOutcome::TransientError, _) | (_, FetchOutcome::TransientError) => {
+            FetchOutcome::TransientError
+        }
+        _ => FetchOutcome::NotFound,
+    }
+}
+
+fn fetch_exact(
+    host: &str,
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration_ms: i64,
+) -> FetchOutcome {
     let mut path = format!(
         "/api/get?artist_name={}&track_name={}",
         url_encode(artist),
@@ -201,7 +274,7 @@ fn fetch_exact(title: &str, artist: &str, album: &str, duration_ms: i64) -> Fetc
         path.push_str(&format!("&duration={secs}"));
     }
 
-    let body = match winhttp_get_https("lrclib.net", &path) {
+    let body = match winhttp_get_https(host, &path) {
         FetchOutcome::Found(b) => b,
         other => return other,
     };
@@ -214,7 +287,12 @@ fn fetch_exact(title: &str, artist: &str, album: &str, duration_ms: i64) -> Fetc
     }
 }
 
-fn fetch_search_fallback(title: &str, artist: &str, duration_ms: i64) -> FetchOutcome {
+fn fetch_search_fallback(
+    host: &str,
+    title: &str,
+    artist: &str,
+    duration_ms: i64,
+) -> FetchOutcome {
     let clean = clean_title(title);
     let primary = primary_artist(artist);
     let path = format!(
@@ -223,7 +301,7 @@ fn fetch_search_fallback(title: &str, artist: &str, duration_ms: i64) -> FetchOu
         url_encode(&primary)
     );
 
-    let body = match winhttp_get_https("lrclib.net", &path) {
+    let body = match winhttp_get_https(host, &path) {
         FetchOutcome::Found(b) => b,
         other => return other,
     };
@@ -269,7 +347,7 @@ fn winhttp_get_https(host: &str, path: &str) -> FetchOutcome {
         if h_session.is_null() {
             return FetchOutcome::TransientError;
         }
-        let _ = WinHttpSetTimeouts(h_session, 5_000, 5_000, 8_000, 10_000);
+        let _ = WinHttpSetTimeouts(h_session, 3_000, 3_000, 5_000, 8_000);
 
         let host_w = to_wide_null(host);
         let h_connect = WinHttpConnect(h_session, PCWSTR(host_w.as_ptr()), 443, 0);
@@ -491,4 +569,137 @@ fn fnv1a_hex(s: &str) -> String {
         h = h.wrapping_mul(0x100000001b3);
     }
     format!("{h:016x}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    #[test]
+    fn primary_hit_skips_fallback() {
+        let calls = RefCell::new(Vec::new());
+        let outcome = fetch_with_fallback(1, || 1, |host, search| {
+            calls.borrow_mut().push((host, search));
+            if host == "lrclib.net" && !search {
+                FetchOutcome::Found("[00:01.00]hi".into())
+            } else {
+                FetchOutcome::NotFound
+            }
+        });
+        assert_eq!(outcome, Some(FetchOutcome::Found("[00:01.00]hi".into())));
+        assert_eq!(*calls.borrow(), vec![("lrclib.net", false)]);
+    }
+
+    #[test]
+    fn primary_not_found_uses_fallback_exact_without_search() {
+        let calls = RefCell::new(Vec::new());
+        let outcome = fetch_with_fallback(1, || 1, |host, search| {
+            calls.borrow_mut().push((host, search));
+            if host == "clashgram.org" && !search {
+                FetchOutcome::Found("[00:02.00]fallback".into())
+            } else {
+                FetchOutcome::NotFound
+            }
+        });
+        assert_eq!(outcome, Some(FetchOutcome::Found("[00:02.00]fallback".into())));
+        assert_eq!(
+            *calls.borrow(),
+            vec![
+                ("lrclib.net", false),
+                ("lrclib.net", true),
+                ("clashgram.org", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn primary_transient_error_tries_fallback() {
+        let calls = RefCell::new(Vec::new());
+        let outcome = fetch_with_fallback(1, || 1, |host, search| {
+            calls.borrow_mut().push((host, search));
+            if host == "lrclib.net" {
+                FetchOutcome::TransientError
+            } else {
+                FetchOutcome::Found("[00:03.00]fallback".into())
+            }
+        });
+        assert_eq!(outcome, Some(FetchOutcome::Found("[00:03.00]fallback".into())));
+        assert_eq!(
+            *calls.borrow(),
+            vec![
+                ("lrclib.net", false),
+                ("lrclib.net", true),
+                ("clashgram.org", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn search_hit_skips_fallback() {
+        let calls = RefCell::new(Vec::new());
+        let outcome = fetch_with_fallback(1, || 1, |host, search| {
+            calls.borrow_mut().push((host, search));
+            if host == "lrclib.net" && search {
+                FetchOutcome::Found("[00:04.00]search".into())
+            } else {
+                FetchOutcome::NotFound
+            }
+        });
+        assert_eq!(outcome, Some(FetchOutcome::Found("[00:04.00]search".into())));
+        assert_eq!(
+            *calls.borrow(),
+            vec![("lrclib.net", false), ("lrclib.net", true)]
+        );
+    }
+
+    #[test]
+    fn not_found_only_when_all_providers_not_found() {
+        let outcome = fetch_with_fallback(1, || 1, |_, _| FetchOutcome::NotFound);
+        assert_eq!(outcome, Some(FetchOutcome::NotFound));
+
+        let mixed = fetch_with_fallback(1, || 1, |host, _| {
+            if host == "lrclib.net" {
+                FetchOutcome::NotFound
+            } else {
+                FetchOutcome::TransientError
+            }
+        });
+        assert_eq!(mixed, Some(FetchOutcome::TransientError));
+
+        let mixed_reverse = fetch_with_fallback(1, || 1, |host, _| {
+            if host == "lrclib.net" {
+                FetchOutcome::TransientError
+            } else {
+                FetchOutcome::NotFound
+            }
+        });
+        assert_eq!(mixed_reverse, Some(FetchOutcome::TransientError));
+    }
+
+    #[test]
+    fn stale_generation_stops_before_second_provider() {
+        let current = Cell::new(1);
+        let calls = Cell::new(0);
+        let outcome = fetch_with_fallback(1, || current.get(), |_, _| {
+            calls.set(calls.get() + 1);
+            current.set(2);
+            FetchOutcome::NotFound
+        });
+        assert_eq!(outcome, None);
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn stale_generation_stops_before_search() {
+        let current = Cell::new(1);
+        let calls = RefCell::new(Vec::new());
+        let outcome = fetch_with_fallback(1, || current.get(), |host, search| {
+            calls.borrow_mut().push((host, search));
+            current.set(2);
+            FetchOutcome::NotFound
+        });
+        assert_eq!(outcome, None);
+        assert_eq!(*calls.borrow(), vec![("lrclib.net", false)]);
+    }
 }
