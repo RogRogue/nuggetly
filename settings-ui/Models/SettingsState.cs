@@ -26,7 +26,7 @@ public sealed class SettingsState
     public bool ShowCover { get; set; } = true;
 
     [JsonPropertyName("showProgressBar")]
-    public bool ShowProgressBar { get; set; } = true;
+    public bool ShowProgressBar { get; set; }
 
     [JsonPropertyName("reducedMotion")]
     public bool ReducedMotion { get; set; }

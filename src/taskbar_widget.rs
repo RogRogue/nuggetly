@@ -169,7 +169,7 @@ impl TaskbarWidget {
                 compact: false,
                 compact_single_line: false,
                 show_cover: true,
-                show_progress_bar: true,
+                show_progress_bar: false,
                 show_visualizer: false,
                 background_opacity: 0,
                 hidden_for_fullscreen: false,

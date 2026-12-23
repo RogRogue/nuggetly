@@ -455,7 +455,7 @@ impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             show_cover: true,
-            show_progress_bar: true,
+            show_progress_bar: false,
             reduced_motion: false,
             background_opacity: 0,
             accent_source: AccentSource::Cover,
@@ -667,7 +667,7 @@ pub fn set_show_cover(enabled: bool) {
 pub fn get_show_progress_bar() -> bool {
     read_dword(SHOW_PROGRESS_BAR_VALUE)
         .map(|v| v != 0)
-        .unwrap_or(true)
+        .unwrap_or(false)
 }
 
 pub fn set_show_progress_bar(enabled: bool) {
@@ -989,7 +989,7 @@ mod tests {
     fn appearance_defaults_and_accent_source() {
         let def = AppearanceSettings::default();
         assert!(def.show_cover);
-        assert!(def.show_progress_bar);
+        assert!(!def.show_progress_bar);
         assert!(!def.reduced_motion);
         assert_eq!(def.background_opacity, 0);
         assert_eq!(def.accent_source, AccentSource::Cover);

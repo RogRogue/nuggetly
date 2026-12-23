@@ -20,7 +20,7 @@ public sealed class WidgetPreviewModel
     public bool ShowControls { get; set; } = true;
     public bool ShowVisualizer { get; set; }
     public bool ShowCover { get; set; } = true;
-    public bool ShowProgressBar { get; set; } = true;
+    public bool ShowProgressBar { get; set; }
     public bool ReducedMotion { get; set; }
     public int BackgroundOpacity { get; set; }
     public string AccentSource { get; set; } = "cover";
