@@ -3,7 +3,7 @@ use windows::core::PCWSTR;
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW,
     RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_DWORD,
-    REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE,
+    REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE,
 };
 
 const SETTINGS_KEY: &str = "Software\\Nuggety";
@@ -149,13 +149,11 @@ pub fn matches_filter(aumid: &str, enabled: bool, mode: FilterMode, apps: &[Stri
 }
 
 pub fn get_filter_enabled() -> bool {
-    read_dword(FILTER_ENABLED_VALUE)
-        .map(|v| v != 0)
-        .unwrap_or(true)
+    read_bool(FILTER_ENABLED_VALUE, true)
 }
 
 pub fn set_filter_enabled(enabled: bool) {
-    write_dword(FILTER_ENABLED_VALUE, if enabled { 1 } else { 0 });
+    write_bool(FILTER_ENABLED_VALUE, enabled);
 }
 
 pub fn get_blocked_apps() -> Vec<String> {
@@ -229,23 +227,19 @@ pub fn set_compact_taskbar_mode(mode: CompactTaskbarMode) {
 }
 
 pub fn get_compact_single_line() -> bool {
-    read_dword(COMPACT_SINGLE_LINE_VALUE)
-        .map(|v| v != 0)
-        .unwrap_or(false)
+    read_bool(COMPACT_SINGLE_LINE_VALUE, false)
 }
 
 pub fn set_compact_single_line(enabled: bool) {
-    write_dword(COMPACT_SINGLE_LINE_VALUE, if enabled { 1 } else { 0 });
+    write_bool(COMPACT_SINGLE_LINE_VALUE, enabled);
 }
 
 pub fn get_hide_fullscreen() -> bool {
-    read_dword(HIDE_FULLSCREEN_VALUE)
-        .map(|v| v != 0)
-        .unwrap_or(true)
+    read_bool(HIDE_FULLSCREEN_VALUE, true)
 }
 
 pub fn set_hide_fullscreen(enabled: bool) {
-    write_dword(HIDE_FULLSCREEN_VALUE, if enabled { 1 } else { 0 });
+    write_bool(HIDE_FULLSCREEN_VALUE, enabled);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -354,19 +348,15 @@ pub fn get_windows_accent_color(is_light: bool) -> (f32, f32, f32) {
 }
 
 pub fn is_system_light_theme() -> bool {
-    read_dword_from(PERSONALIZE_KEY, SYSTEM_LIGHT_THEME_VALUE)
-        .map(|v| v != 0)
-        .unwrap_or(false)
+    read_bool_from(PERSONALIZE_KEY, SYSTEM_LIGHT_THEME_VALUE, false)
 }
 
 pub fn get_show_lyrics() -> bool {
-    read_dword(SHOW_LYRICS_VALUE)
-        .map(|v| v != 0)
-        .unwrap_or(true)
+    read_bool(SHOW_LYRICS_VALUE, true)
 }
 
 pub fn set_show_lyrics(enabled: bool) {
-    write_dword(SHOW_LYRICS_VALUE, if enabled { 1 } else { 0 });
+    write_bool(SHOW_LYRICS_VALUE, enabled);
 }
 
 pub fn toggle_show_lyrics() -> bool {
@@ -376,23 +366,19 @@ pub fn toggle_show_lyrics() -> bool {
 }
 
 pub fn get_show_controls() -> bool {
-    read_dword(SHOW_CONTROLS_VALUE)
-        .map(|v| v != 0)
-        .unwrap_or(true)
+    read_bool(SHOW_CONTROLS_VALUE, true)
 }
 
 pub fn set_show_controls(enabled: bool) {
-    write_dword(SHOW_CONTROLS_VALUE, if enabled { 1 } else { 0 });
+    write_bool(SHOW_CONTROLS_VALUE, enabled);
 }
 
 pub fn get_show_visualizer() -> bool {
-    read_dword(SHOW_VISUALIZER_VALUE)
-        .map(|v| v != 0)
-        .unwrap_or(false)
+    read_bool(SHOW_VISUALIZER_VALUE, false)
 }
 
 pub fn set_show_visualizer(enabled: bool) {
-    write_dword(SHOW_VISUALIZER_VALUE, if enabled { 1 } else { 0 });
+    write_bool(SHOW_VISUALIZER_VALUE, enabled);
 }
 
 /// Default custom accent color: Windows blue RGB(0, 120, 215) -> COLORREF 0x00BBGGRR.
@@ -496,26 +482,57 @@ pub fn colorref_to_srgb_f32(colorref: u32) -> (f32, f32, f32) {
     (r, g, b)
 }
 
-fn read_raw_value(subkey: &str, value_name: &str) -> Option<(REG_VALUE_TYPE, Vec<u8>)> {
+struct RegistryKey(HKEY);
+
+impl Drop for RegistryKey {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = RegCloseKey(self.0);
+        }
+    }
+}
+
+fn open_registry_key(subkey: &str, access: REG_SAM_FLAGS, create: bool) -> Option<RegistryKey> {
     unsafe {
         let mut hkey = HKEY::default();
         let subkey_w = to_wide_null(subkey);
-        if RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            PCWSTR(subkey_w.as_ptr()),
-            0,
-            KEY_READ,
-            &mut hkey,
-        )
-        .is_err()
-        {
-            return None;
+        let result = if create {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(subkey_w.as_ptr()),
+                0,
+                None,
+                REG_OPTION_NON_VOLATILE,
+                access,
+                None,
+                &mut hkey,
+                None,
+            )
+        } else {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(subkey_w.as_ptr()),
+                0,
+                access,
+                &mut hkey,
+            )
+        };
+        if result.is_ok() {
+            Some(RegistryKey(hkey))
+        } else {
+            None
         }
+    }
+}
+
+fn read_raw_value(subkey: &str, value_name: &str) -> Option<(REG_VALUE_TYPE, Vec<u8>)> {
+    let hkey = open_registry_key(subkey, KEY_READ, false)?;
+    unsafe {
         let name = to_wide_null(value_name);
         let mut size: u32 = 0;
         let mut kind = REG_VALUE_TYPE::default();
         let probe = RegQueryValueExW(
-            hkey,
+            hkey.0,
             PCWSTR(name.as_ptr()),
             None,
             Some(&mut kind),
@@ -523,12 +540,11 @@ fn read_raw_value(subkey: &str, value_name: &str) -> Option<(REG_VALUE_TYPE, Vec
             Some(&mut size),
         );
         if probe.is_err() || size == 0 {
-            let _ = RegCloseKey(hkey);
             return None;
         }
         let mut buf = vec![0u8; size as usize];
         let ok = RegQueryValueExW(
-            hkey,
+            hkey.0,
             PCWSTR(name.as_ptr()),
             None,
             Some(&mut kind),
@@ -536,7 +552,6 @@ fn read_raw_value(subkey: &str, value_name: &str) -> Option<(REG_VALUE_TYPE, Vec
             Some(&mut size),
         )
         .is_ok();
-        let _ = RegCloseKey(hkey);
         if ok {
             buf.truncate(size as usize);
             Some((kind, buf))
@@ -558,6 +573,20 @@ fn read_dword(value_name: &str) -> Option<u32> {
     read_dword_from(SETTINGS_KEY, value_name)
 }
 
+fn read_bool_from(subkey: &str, value_name: &str, default: bool) -> bool {
+    read_dword_from(subkey, value_name)
+        .map(|value| value != 0)
+        .unwrap_or(default)
+}
+
+fn read_bool(value_name: &str, default: bool) -> bool {
+    read_bool_from(SETTINGS_KEY, value_name, default)
+}
+
+fn write_bool(value_name: &str, enabled: bool) {
+    write_dword(value_name, u32::from(enabled));
+}
+
 fn read_string(subkey: &str, value_name: &str) -> Option<String> {
     let (kind, bytes) = read_raw_value(subkey, value_name)?;
     if kind != REG_SZ {
@@ -572,31 +601,16 @@ fn read_string(subkey: &str, value_name: &str) -> Option<String> {
 }
 
 fn write_dword_to(subkey: &str, value_name: &str, val: u32) {
+    let Some(hkey) = open_registry_key(subkey, KEY_SET_VALUE, true) else {
+        log::warn!(target: "settings", "failed to open registry key {subkey} for writing");
+        return;
+    };
     unsafe {
-        let mut hkey = HKEY::default();
-        let subkey_w = to_wide_null(subkey);
-        if RegCreateKeyExW(
-            HKEY_CURRENT_USER,
-            PCWSTR(subkey_w.as_ptr()),
-            0,
-            None,
-            REG_OPTION_NON_VOLATILE,
-            KEY_SET_VALUE,
-            None,
-            &mut hkey,
-            None,
-        )
-        .is_err()
-        {
-            log::warn!(target: "settings", "failed to open registry key {subkey} for writing");
-            return;
-        }
         let name = to_wide_null(value_name);
         let bytes = val.to_le_bytes();
-        if RegSetValueExW(hkey, PCWSTR(name.as_ptr()), 0, REG_DWORD, Some(&bytes)).is_err() {
+        if RegSetValueExW(hkey.0, PCWSTR(name.as_ptr()), 0, REG_DWORD, Some(&bytes)).is_err() {
             log::warn!(target: "settings", "failed to write registry value {subkey}\\{value_name}");
         }
-        let _ = RegCloseKey(hkey);
     }
 }
 
@@ -605,91 +619,57 @@ fn write_dword(value_name: &str, val: u32) {
 }
 
 fn write_string(subkey: &str, value_name: &str, val: &str) {
+    let Some(hkey) = open_registry_key(subkey, KEY_SET_VALUE, true) else {
+        log::warn!(target: "settings", "failed to open registry key {subkey} for writing");
+        return;
+    };
     unsafe {
-        let mut hkey = HKEY::default();
-        let subkey_w = to_wide_null(subkey);
-        if RegCreateKeyExW(
-            HKEY_CURRENT_USER,
-            PCWSTR(subkey_w.as_ptr()),
-            0,
-            None,
-            REG_OPTION_NON_VOLATILE,
-            KEY_SET_VALUE,
-            None,
-            &mut hkey,
-            None,
-        )
-        .is_err()
-        {
-            log::warn!(target: "settings", "failed to open registry key {subkey} for writing");
-            return;
-        }
         let name = to_wide_null(value_name);
         let wide = to_wide_null(val);
         let bytes = std::slice::from_raw_parts(
             wide.as_ptr() as *const u8,
             wide.len() * std::mem::size_of::<u16>(),
         );
-        if RegSetValueExW(hkey, PCWSTR(name.as_ptr()), 0, REG_SZ, Some(bytes)).is_err() {
+        if RegSetValueExW(hkey.0, PCWSTR(name.as_ptr()), 0, REG_SZ, Some(bytes)).is_err() {
             log::warn!(target: "settings", "failed to write registry value {subkey}\\{value_name}");
         }
-        let _ = RegCloseKey(hkey);
     }
 }
 
 fn delete_value(subkey: &str, value_name: &str) {
+    let Some(hkey) = open_registry_key(subkey, KEY_SET_VALUE, true) else {
+        return;
+    };
     unsafe {
-        let mut hkey = HKEY::default();
-        let subkey_w = to_wide_null(subkey);
-        if RegCreateKeyExW(
-            HKEY_CURRENT_USER,
-            PCWSTR(subkey_w.as_ptr()),
-            0,
-            None,
-            REG_OPTION_NON_VOLATILE,
-            KEY_SET_VALUE,
-            None,
-            &mut hkey,
-            None,
-        )
-        .is_err()
-        {
-            return;
-        }
         let name = to_wide_null(value_name);
-        if RegDeleteValueW(hkey, PCWSTR(name.as_ptr())).is_err() {
+        if RegDeleteValueW(hkey.0, PCWSTR(name.as_ptr())).is_err() {
             log::debug!(target: "settings", "registry value not deleted (may be absent): {subkey}\\{value_name}");
         }
-        let _ = RegCloseKey(hkey);
     }
 }
 
 pub fn get_show_cover() -> bool {
-    read_dword(SHOW_COVER_VALUE).map(|v| v != 0).unwrap_or(true)
+    read_bool(SHOW_COVER_VALUE, true)
 }
 
 pub fn set_show_cover(enabled: bool) {
-    write_dword(SHOW_COVER_VALUE, if enabled { 1 } else { 0 });
+    write_bool(SHOW_COVER_VALUE, enabled);
 }
 
 pub fn get_show_progress_bar() -> bool {
-    read_dword(SHOW_PROGRESS_BAR_VALUE)
-        .map(|v| v != 0)
-        .unwrap_or(false)
+    read_bool(SHOW_PROGRESS_BAR_VALUE, false)
 }
 
 pub fn set_show_progress_bar(enabled: bool) {
-    write_dword(SHOW_PROGRESS_BAR_VALUE, if enabled { 1 } else { 0 });
+    write_bool(SHOW_PROGRESS_BAR_VALUE, enabled);
 }
 
 pub fn get_reduced_motion() -> bool {
-    read_dword(REDUCED_MOTION_VALUE)
-        .map(|v| v != 0)
-        .unwrap_or(false)
+    read_bool(REDUCED_MOTION_VALUE, false)
 }
 
 pub fn set_reduced_motion(enabled: bool) {
-    write_dword(REDUCED_MOTION_VALUE, if enabled { 1 } else { 0 });
+    write_bool(REDUCED_MOTION_VALUE, enabled);
 }
 
 pub fn get_background_opacity() -> u32 {
