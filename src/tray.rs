@@ -52,7 +52,13 @@ impl TrayIcon {
                 lpszClassName: PCWSTR(class_name.as_ptr()),
                 ..Default::default()
             };
-            let _ = RegisterClassW(&wc);
+            if RegisterClassW(&wc) == 0 {
+                log::debug!(
+                    target: "tray",
+                    "RegisterClassW (tray) failed (last error {})",
+                    windows::Win32::Foundation::GetLastError().0
+                );
+            }
 
             // Hidden top-level tool window (NOT HWND_MESSAGE) so TrackPopupMenuEx
             // foreground/dismissal and TaskbarCreated broadcasts work properly.
@@ -88,7 +94,9 @@ impl TrayIcon {
                 nid.szTip[i] = u;
             }
 
-            let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+            if !Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
+                log::warn!(target: "tray", "Shell_NotifyIconW(NIM_ADD) failed");
+            }
 
             Ok(Self {
                 hwnd,
@@ -102,7 +110,9 @@ impl TrayIcon {
 
     pub fn re_add(&self) {
         unsafe {
-            let _ = Shell_NotifyIconW(NIM_ADD, &self.nid);
+            if !Shell_NotifyIconW(NIM_ADD, &self.nid).as_bool() {
+                log::warn!(target: "tray", "Shell_NotifyIconW re-add failed");
+            }
         }
     }
 
@@ -119,7 +129,9 @@ impl TrayIcon {
 impl Drop for TrayIcon {
     fn drop(&mut self) {
         unsafe {
-            let _ = Shell_NotifyIconW(NIM_DELETE, &self.nid);
+            if !Shell_NotifyIconW(NIM_DELETE, &self.nid).as_bool() {
+                log::debug!(target: "tray", "Shell_NotifyIconW(NIM_DELETE) failed");
+            }
             if self.owns_icon && !self.hicon.is_invalid() {
                 let _ = DestroyIcon(self.hicon);
             }
@@ -140,7 +152,9 @@ pub fn enable_dark_menus() {
         if let Some(proc_fn) = GetProcAddress(hmod, PCSTR(135usize as *const u8)) {
             let set_preferred_app_mode: unsafe extern "system" fn(i32) -> i32 =
                 std::mem::transmute(proc_fn);
-            let _ = set_preferred_app_mode(1);
+            if set_preferred_app_mode(1) < 0 {
+                log::debug!(target: "tray", "SetPreferredAppMode returned a negative value");
+            }
         }
         // Ordinal 136: FlushMenuThemes()
         if let Some(proc_fn) = GetProcAddress(hmod, PCSTR(136usize as *const u8)) {

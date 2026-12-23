@@ -42,14 +42,20 @@ impl LyricsHandle {
         track_key: String,
     ) {
         let gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let _ = self.tx.send(LyricsRequest {
-            track_key,
-            title,
-            artist,
-            album,
-            duration_ms,
-            generation: gen,
-        });
+        if self
+            .tx
+            .send(LyricsRequest {
+                track_key,
+                title,
+                artist,
+                album,
+                duration_ms,
+                generation: gen,
+            })
+            .is_err()
+        {
+            log::warn!(target: "lyrics", "lyrics worker is not running; request dropped");
+        }
     }
 
     pub fn cancel(&self) {
@@ -155,7 +161,9 @@ pub fn start_lyrics_service(notify_hwnd: HWND, event_tx: Sender<AppEvent>) -> Ly
                     FetchOutcome::Found(raw) => {
                         if let Some(parsed) = parse_lrc(&raw) {
                             if let (Some(ref dir), Some(ref path)) = (&cache_dir, &cache_path) {
-                                let _ = fs::create_dir_all(dir);
+                                if let Err(err) = fs::create_dir_all(dir) {
+                                    log::warn!(target: "lyrics", "failed to create lyrics cache dir: {err}");
+                                }
                                 if let Err(err) = fs::write(path, &raw) {
                                     log::warn!(target: "lyrics", "failed to write lyrics cache: {err}");
                                 }
@@ -197,15 +205,22 @@ fn send_lyrics(
     track_key: String,
     lyrics: Option<Arc<SyncedLyrics>>,
 ) {
-    let _ = event_tx.send(AppEvent::LyricsLoaded { track_key, lyrics });
+    if event_tx
+        .send(AppEvent::LyricsLoaded { track_key, lyrics })
+        .is_err()
+    {
+        log::debug!(target: "lyrics", "UI event channel closed; dropping lyrics result");
+    }
     if hwnd_bits != 0 {
         unsafe {
-            let _ = PostMessageW(
+            if let Err(err) = PostMessageW(
                 HWND(hwnd_bits as *mut _),
                 WM_APP_LYRICS_UPDATED,
                 WPARAM(0),
                 LPARAM(0),
-            );
+            ) {
+                log::debug!(target: "lyrics", "failed to notify UI of lyrics update: {err}");
+            }
         }
     }
 }
@@ -355,7 +370,9 @@ fn winhttp_get_https(host: &str, path: &str) -> FetchOutcome {
             log::debug!(target: "lyrics", "WinHttpOpen failed for {host}");
             return FetchOutcome::TransientError;
         }
-        let _ = WinHttpSetTimeouts(h_session, 3_000, 3_000, 5_000, 8_000);
+        if let Err(err) = WinHttpSetTimeouts(h_session, 3_000, 3_000, 5_000, 8_000) {
+            log::debug!(target: "lyrics", "WinHttpSetTimeouts failed: {err}");
+        }
 
         let host_w = to_wide_null(host);
         let h_connect = WinHttpConnect(h_session, PCWSTR(host_w.as_ptr()), 443, 0);

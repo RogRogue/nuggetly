@@ -105,7 +105,13 @@ impl FlyoutWindow {
                 lpszClassName: PCWSTR(class_name.as_ptr()),
                 ..Default::default()
             };
-            let _ = RegisterClassW(&wc);
+            if RegisterClassW(&wc) == 0 {
+                log::debug!(
+                    target: "flyout",
+                    "RegisterClassW (flyout) failed (last error {})",
+                    windows::Win32::Foundation::GetLastError().0
+                );
+            }
 
             let hwnd = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,

@@ -138,7 +138,9 @@ pub fn adjust_app_volume(app_token: &str, delta_percent: i32) -> Option<u32> {
             let next = (cur + delta_percent as f32 / 100.0).clamp(0.0, 1.0);
             if vol.SetMasterVolume(next, std::ptr::null()).is_ok() {
                 if delta_percent > 0 {
-                    let _ = vol.SetMute(false, std::ptr::null());
+                    if let Err(err) = vol.SetMute(false, std::ptr::null()) {
+                        log::debug!(target: "audio", "unmute after volume raise failed: {err}");
+                    }
                 }
                 updated_pct = Some((next * 100.0).round() as u32);
             }

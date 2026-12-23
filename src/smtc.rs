@@ -97,7 +97,15 @@ pub struct SmtcHandle {
 
 impl SmtcHandle {
     pub fn send(&self, cmd: SmtcCommand) {
-        let _ = self.cmd_tx.send(cmd);
+        if self.cmd_tx.send(cmd).is_err() {
+            log::warn!(target: "smtc", "SMTC worker is not running; command dropped");
+        }
+    }
+}
+
+fn send_refresh(tx: &Sender<SmtcCommand>) {
+    if tx.send(SmtcCommand::Refresh).is_err() {
+        log::debug!(target: "smtc", "SMTC worker channel closed; refresh dropped");
     }
 }
 
@@ -128,12 +136,14 @@ impl SessionTracker {
     fn notify_ui(&self, msg: u32) {
         if self.notify_hwnd_bits != 0 {
             unsafe {
-                let _ = PostMessageW(
+                if let Err(err) = PostMessageW(
                     HWND(self.notify_hwnd_bits as *mut _),
                     msg,
                     WPARAM(0),
                     LPARAM(0),
-                );
+                ) {
+                    log::debug!(target: "smtc", "failed to notify UI (msg={msg}): {err}");
+                }
             }
         }
     }
@@ -141,13 +151,19 @@ impl SessionTracker {
     fn detach_session(&mut self) {
         if let Some(s) = self.session.take() {
             if let Some(tok) = self.session_media_token.take() {
-                let _ = s.RemoveMediaPropertiesChanged(tok);
+                if let Err(err) = s.RemoveMediaPropertiesChanged(tok) {
+                    log::debug!(target: "smtc", "RemoveMediaPropertiesChanged failed: {err}");
+                }
             }
             if let Some(tok) = self.session_playback_token.take() {
-                let _ = s.RemovePlaybackInfoChanged(tok);
+                if let Err(err) = s.RemovePlaybackInfoChanged(tok) {
+                    log::debug!(target: "smtc", "RemovePlaybackInfoChanged failed: {err}");
+                }
             }
             if let Some(tok) = self.session_timeline_token.take() {
-                let _ = s.RemoveTimelinePropertiesChanged(tok);
+                if let Err(err) = s.RemoveTimelinePropertiesChanged(tok) {
+                    log::debug!(target: "smtc", "RemoveTimelinePropertiesChanged failed: {err}");
+                }
             }
         }
         self.last_track_sig.clear();
@@ -194,7 +210,9 @@ impl SessionTracker {
         if tokens != self.last_discovered {
             log::debug!(target: "smtc", "discovered media sessions: {tokens:?}");
             self.last_discovered = tokens.clone();
-            let _ = self.event_tx.send(AppEvent::SessionsDiscovered(tokens));
+            if self.event_tx.send(AppEvent::SessionsDiscovered(tokens)).is_err() {
+                log::debug!(target: "smtc", "UI event channel closed; dropping session list");
+            }
             self.notify_ui(crate::state::WM_APP_TRACK_UPDATED);
         }
     }
@@ -290,7 +308,7 @@ impl SessionTracker {
 
             let tx1 = cmd_tx.clone();
             if let Ok(tok) = s.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
-                let _ = tx1.send(SmtcCommand::Refresh);
+                send_refresh(&tx1);
                 Ok(())
             })) {
                 self.session_media_token = Some(tok);
@@ -298,7 +316,7 @@ impl SessionTracker {
 
             let tx2 = cmd_tx.clone();
             if let Ok(tok) = s.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
-                let _ = tx2.send(SmtcCommand::Refresh);
+                send_refresh(&tx2);
                 Ok(())
             })) {
                 self.session_playback_token = Some(tok);
@@ -306,7 +324,7 @@ impl SessionTracker {
 
             let tx3 = cmd_tx.clone();
             if let Ok(tok) = s.TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| {
-                let _ = tx3.send(SmtcCommand::Refresh);
+                send_refresh(&tx3);
                 Ok(())
             })) {
                 self.session_timeline_token = Some(tok);
@@ -324,9 +342,13 @@ impl SessionTracker {
             self.last_is_playing = false;
             self.last_pos_ms = 0;
             self.last_dur_ms = 0;
-            let _ = self
+            if self
                 .event_tx
-                .send(AppEvent::TrackChanged(TrackInfo::inactive()));
+                .send(AppEvent::TrackChanged(TrackInfo::inactive()))
+                .is_err()
+            {
+                log::debug!(target: "smtc", "UI event channel closed; dropping inactive track event");
+            }
             self.notify_ui(crate::state::WM_APP_TRACK_UPDATED);
         }
     }
@@ -351,9 +373,12 @@ impl SessionTracker {
             .ok()
             .and_then(|r| r.Value().ok())
             .unwrap_or(false);
-        let _ = session
+        if let Err(err) = session
             .TryChangeShuffleActiveAsync(!current)
-            .and_then(|op| op.get());
+            .and_then(|op| op.get())
+        {
+            log::warn!(target: "smtc", "change shuffle failed: {err}");
+        }
         self.refresh(cmd_tx);
     }
 
@@ -379,9 +404,12 @@ impl SessionTracker {
             .map(repeat_mode_from_win)
             .unwrap_or(RepeatMode::None);
         let next = repeat_mode_to_win(current.next());
-        let _ = session
+        if let Err(err) = session
             .TryChangeAutoRepeatModeAsync(next)
-            .and_then(|op| op.get());
+            .and_then(|op| op.get())
+        {
+            log::warn!(target: "smtc", "change repeat mode failed: {err}");
+        }
         self.refresh(cmd_tx);
     }
 
@@ -581,7 +609,9 @@ impl SessionTracker {
             repeat_enabled,
         };
 
-        let _ = self.event_tx.send(AppEvent::TrackChanged(info));
+        if self.event_tx.send(AppEvent::TrackChanged(info)).is_err() {
+            log::debug!(target: "smtc", "UI event channel closed; dropping track change event");
+        }
         self.notify_ui(crate::state::WM_APP_TRACK_UPDATED);
     }
 }
@@ -600,7 +630,9 @@ pub fn start_smtc_service(
     thread::Builder::new()
         .name("smtc-worker".into())
         .spawn(move || unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
+                log::warn!(target: "smtc", "SMTC worker CoInitializeEx failed");
+            }
 
             let Ok(manager) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
                 .and_then(|op| op.get())
@@ -612,14 +644,14 @@ pub fn start_smtc_service(
 
             let tx_sessions = tx_for_callbacks.clone();
             let _sessions_tok = manager.SessionsChanged(&TypedEventHandler::new(move |_, _| {
-                let _ = tx_sessions.send(SmtcCommand::Refresh);
+                send_refresh(&tx_sessions);
                 Ok(())
             }));
 
             let tx_current = tx_for_callbacks.clone();
             let _current_tok =
                 manager.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
-                    let _ = tx_current.send(SmtcCommand::Refresh);
+                    send_refresh(&tx_current);
                     Ok(())
                 }));
 
@@ -655,17 +687,25 @@ pub fn start_smtc_service(
                     }
                     Ok(SmtcCommand::TogglePlayPause) => {
                         if let Some(s) = &tracker.session {
-                            let _ = s.TryTogglePlayPauseAsync().and_then(|op| op.get());
+                            if let Err(err) =
+                                s.TryTogglePlayPauseAsync().and_then(|op| op.get())
+                            {
+                                log::warn!(target: "smtc", "toggle play/pause failed: {err}");
+                            }
                         }
                     }
                     Ok(SmtcCommand::SkipNext) => {
                         if let Some(s) = &tracker.session {
-                            let _ = s.TrySkipNextAsync().and_then(|op| op.get());
+                            if let Err(err) = s.TrySkipNextAsync().and_then(|op| op.get()) {
+                                log::warn!(target: "smtc", "skip next failed: {err}");
+                            }
                         }
                     }
                     Ok(SmtcCommand::SkipPrevious) => {
                         if let Some(s) = &tracker.session {
-                            let _ = s.TrySkipPreviousAsync().and_then(|op| op.get());
+                            if let Err(err) = s.TrySkipPreviousAsync().and_then(|op| op.get()) {
+                                log::warn!(target: "smtc", "skip previous failed: {err}");
+                            }
                         }
                     }
                     Ok(SmtcCommand::ToggleShuffle) => {
@@ -681,16 +721,25 @@ pub fn start_smtc_service(
                             ms.max(0)
                         };
                         if let Some(s) = &tracker.session {
-                            let _ = s
+                            if let Err(err) = s
                                 .TryChangePlaybackPositionAsync(clamped * 10_000)
-                                .and_then(|op| op.get());
+                                .and_then(|op| op.get())
+                            {
+                                log::warn!(target: "smtc", "seek to {clamped}ms failed: {err}");
+                            }
                             tracker.last_pos_ms = clamped;
-                            let _ = tracker.event_tx.send(AppEvent::TimelineChanged {
-                                position_ms: clamped,
-                                duration_ms: tracker.last_dur_ms,
-                                is_playing: tracker.last_is_playing,
-                                at: Instant::now(),
-                            });
+                            if tracker
+                                .event_tx
+                                .send(AppEvent::TimelineChanged {
+                                    position_ms: clamped,
+                                    duration_ms: tracker.last_dur_ms,
+                                    is_playing: tracker.last_is_playing,
+                                    at: Instant::now(),
+                                })
+                                .is_err()
+                            {
+                                log::debug!(target: "smtc", "UI event channel closed; dropping timeline event");
+                            }
                             tracker.notify_ui(crate::state::WM_APP_TIMELINE_UPDATED);
                         }
                     }
@@ -790,14 +839,18 @@ pub fn focus_app_window(app_token: &str) {
         let found: Arc<Mutex<Option<HWND>>> = Arc::new(Mutex::new(None));
         let data = Box::into_raw(Box::new((pids, found.clone())));
         unsafe {
-            let _ = EnumWindows(Some(enum_app_window), LPARAM(data as isize));
+            if let Err(err) = EnumWindows(Some(enum_app_window), LPARAM(data as isize)) {
+                log::debug!(target: "smtc", "EnumWindows (focus app) failed: {err}");
+            }
             let _ = Box::from_raw(data);
         }
         let found_hwnd = found.lock().ok().and_then(|g| *g);
         if let Some(hwnd) = found_hwnd {
             unsafe {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
-                let _ = SetForegroundWindow(hwnd);
+                if !SetForegroundWindow(hwnd).as_bool() {
+                    log::debug!(target: "smtc", "SetForegroundWindow (focus app) failed");
+                }
             }
             return;
         }
@@ -807,7 +860,7 @@ pub fn focus_app_window(app_token: &str) {
         unsafe {
             let op = to_wide_null("open");
             let uri = to_wide_null("spotify:");
-            ShellExecuteW(
+            let res = ShellExecuteW(
                 HWND::default(),
                 PCWSTR(op.as_ptr()),
                 PCWSTR(uri.as_ptr()),
@@ -815,6 +868,9 @@ pub fn focus_app_window(app_token: &str) {
                 PCWSTR::null(),
                 SW_SHOW,
             );
+            if res.0 as isize <= 32 {
+                log::warn!(target: "smtc", "ShellExecuteW spotify: launch failed");
+            }
         }
     }
 }

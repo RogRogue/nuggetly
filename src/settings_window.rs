@@ -291,7 +291,13 @@ impl SettingsWindow {
                 lpszClassName: PCWSTR(class_name.as_ptr()),
                 ..Default::default()
             };
-            let _ = RegisterClassW(&wc);
+            if RegisterClassW(&wc) == 0 {
+                log::debug!(
+                    target: "settings",
+                    "RegisterClassW (settings IPC) failed (last error {})",
+                    windows::Win32::Foundation::GetLastError().0
+                );
+            }
 
             let hwnd = CreateWindowExW(
                 WINDOW_EX_STYLE(0),
@@ -388,14 +394,22 @@ impl SettingsWindow {
                 for line in reader.lines() {
                     match line {
                         Ok(text) if !text.trim().is_empty() => {
-                            let _ = tx.send(SettingsProcessEvent::Action(text));
+                            if tx
+                                .send(SettingsProcessEvent::Action(text))
+                                .is_err()
+                            {
+                                log::debug!(target: "settings", "settings IPC event receiver dropped; stopping reader");
+                                break;
+                            }
                             unsafe {
-                                let _ = PostMessageW(
+                                if let Err(err) = PostMessageW(
                                     HWND(hwnd_bits as *mut _),
                                     WM_APP_SETTINGS_IPC,
                                     WPARAM(0),
                                     LPARAM(0),
-                                );
+                                ) {
+                                    log::debug!(target: "settings", "failed to notify UI of settings IPC action: {err}");
+                                }
                             }
                         }
                         Ok(_) => {}
@@ -407,12 +421,14 @@ impl SettingsWindow {
                 }
                 let _ = tx.send(SettingsProcessEvent::Exited);
                 unsafe {
-                    let _ = PostMessageW(
+                    if let Err(err) = PostMessageW(
                         HWND(hwnd_bits as *mut _),
                         WM_APP_SETTINGS_IPC,
                         WPARAM(0),
                         LPARAM(0),
-                    );
+                    ) {
+                        log::debug!(target: "settings", "failed to notify UI of settings exit: {err}");
+                    }
                 }
             });
         }
@@ -432,7 +448,9 @@ impl SettingsWindow {
     pub fn mark_exited(&mut self) {
         self.stdin = None;
         if let Some(mut child) = self.child.take() {
-            let _ = child.try_wait();
+            if let Err(err) = child.try_wait() {
+                log::debug!(target: "settings", "settings UI try_wait failed: {err}");
+            }
         }
         self.ready = false;
         self.visible = false;
@@ -442,8 +460,12 @@ impl SettingsWindow {
         self.send_json(&json!({ "type": "quit" }));
         self.stdin = None;
         if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            if let Err(err) = child.kill() {
+                log::debug!(target: "settings", "settings UI kill failed: {err}");
+            }
+            if let Err(err) = child.wait() {
+                log::debug!(target: "settings", "settings UI wait failed: {err}");
+            }
         }
         self.ready = false;
         self.visible = false;
@@ -675,7 +697,9 @@ impl Drop for SettingsWindow {
         self.close_and_destroy();
         unsafe {
             if !self.hwnd.0.is_null() {
-                let _ = DestroyWindow(self.hwnd);
+                if let Err(err) = DestroyWindow(self.hwnd) {
+                    log::debug!(target: "settings", "DestroyWindow (settings IPC) failed: {err}");
+                }
             }
         }
     }

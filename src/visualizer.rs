@@ -44,10 +44,16 @@ pub struct VisualizerHandle {
 
 impl VisualizerHandle {
     pub fn set_enabled(&self, enabled: bool, synthetic: bool) {
-        let _ = self.tx.send(VisualizerCommand::Set {
-            enabled,
-            synthetic,
-        });
+        if self
+            .tx
+            .send(VisualizerCommand::Set {
+                enabled,
+                synthetic,
+            })
+            .is_err()
+        {
+            log::warn!(target: "visualizer", "visualizer worker is not running; command dropped");
+        }
     }
 }
 
@@ -58,7 +64,9 @@ pub fn start_visualizer_service(notify_hwnd: HWND, event_tx: Sender<AppEvent>) -
         .name("visualizer-worker".into())
         .spawn(move || {
             unsafe {
-                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
+                    log::warn!(target: "visualizer", "visualizer worker CoInitializeEx failed");
+                }
             }
             run_worker(rx, hwnd_bits, event_tx);
             unsafe {
@@ -175,14 +183,21 @@ fn run_worker(rx: Receiver<VisualizerCommand>, hwnd_bits: isize, event_tx: Sende
 
         let has_content = levels.iter().any(|v| *v > 0.01);
         if has_content || had_content {
-            let _ = event_tx.send(AppEvent::VisualizerLevels(levels));
+            if event_tx
+                .send(AppEvent::VisualizerLevels(levels))
+                .is_err()
+            {
+                log::debug!(target: "visualizer", "UI event channel closed; dropping levels");
+            }
             unsafe {
-                let _ = PostMessageW(
+                if let Err(err) = PostMessageW(
                     HWND(hwnd_bits as *mut _),
                     WM_APP_VISUALIZER_UPDATED,
                     WPARAM(0),
                     LPARAM(0),
-                );
+                ) {
+                    log::debug!(target: "visualizer", "failed to notify UI of levels: {err}");
+                }
             }
             had_content = has_content;
         }

@@ -115,7 +115,13 @@ impl TaskbarWidget {
                 lpszClassName: PCWSTR(class_name.as_ptr()),
                 ..Default::default()
             };
-            let _ = RegisterClassW(&wc);
+            if RegisterClassW(&wc) == 0 {
+                log::debug!(
+                    target: "taskbar",
+                    "RegisterClassW (widget) failed (last error {})",
+                    windows::Win32::Foundation::GetLastError().0
+                );
+            }
 
             let dpi = get_dpi(tray_hwnd);
             let scale = dpi / 96.0;
@@ -777,7 +783,13 @@ impl TaskbarHost {
                 lpszClassName: PCWSTR(class_name.as_ptr()),
                 ..Default::default()
             };
-            let _ = RegisterClassW(&wc);
+            if RegisterClassW(&wc) == 0 {
+                log::debug!(
+                    target: "taskbar",
+                    "RegisterClassW (host) failed (last error {})",
+                    windows::Win32::Foundation::GetLastError().0
+                );
+            }
 
             let hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW,

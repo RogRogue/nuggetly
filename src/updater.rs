@@ -111,7 +111,13 @@ pub fn launch_restart_command(exe_path: &Path, args: &[String]) {
         let mut cmd = std::process::Command::new(exe_path);
         cmd.args(args)
             .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
-        let _ = cmd.spawn();
+        if let Err(err) = cmd.spawn() {
+            log::warn!(
+                target: "updater",
+                "failed to spawn Velopack updater {}: {err}",
+                exe_path.display()
+            );
+        }
         return;
     }
     if is_setup_installer(exe_path) {
@@ -120,8 +126,11 @@ pub fn launch_restart_command(exe_path: &Path, args: &[String]) {
             let mut cmd = std::process::Command::new("cmd.exe");
             cmd.raw_arg(raw)
                 .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
-            if cmd.spawn().is_ok() {
-                return;
+            match cmd.spawn() {
+                Ok(_) => return,
+                Err(err) => {
+                    log::debug!(target: "updater", "setup relaunch helper failed to spawn: {err}; falling back");
+                }
             }
         }
     }
@@ -404,11 +413,13 @@ fn winhttp_get_github_json(host: &str, path: &str) -> Result<String, UpdateError
         let hdrs_w = to_wide_null(
             "Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n",
         );
-        let _ = WinHttpAddRequestHeaders(
+        if let Err(err) = WinHttpAddRequestHeaders(
             h_request,
             &hdrs_w[..hdrs_w.len() - 1],
             WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE,
-        );
+        ) {
+            log::debug!(target: "updater", "WinHttpAddRequestHeaders failed: {err}");
+        }
 
         let ok = WinHttpSendRequest(h_request, None, None, 0, 0, 0).is_ok()
             && WinHttpReceiveResponse(h_request, std::ptr::null_mut()).is_ok();
@@ -601,7 +612,9 @@ where
         if h_session.is_null() {
             return Err(UpdateErrorKind::Network);
         }
-        let _ = WinHttpSetTimeouts(h_session, 10_000, 10_000, 15_000, 60_000);
+        if let Err(err) = WinHttpSetTimeouts(h_session, 10_000, 10_000, 15_000, 60_000) {
+            log::debug!(target: "updater", "WinHttpSetTimeouts (download) failed: {err}");
+        }
 
         let host_w = to_wide_null(&host);
         let h_connect = WinHttpConnect(h_session, PCWSTR(host_w.as_ptr()), port, 0);
@@ -754,17 +767,35 @@ where
 fn replace_file_atomic(target_path: &Path, staged_new: &Path) -> Result<(), UpdateErrorKind> {
     let old_path = old_exe_path(target_path);
     if old_path.exists() {
-        let _ = fs::remove_file(&old_path);
+        if let Err(err) = fs::remove_file(&old_path) {
+            log::debug!(target: "updater", "failed to remove stale backup {}: {err}", old_path.display());
+        }
     }
     if target_path.exists() {
-        fs::rename(target_path, &old_path).map_err(|_| {
+        fs::rename(target_path, &old_path).map_err(|err| {
+            log::warn!(
+                target: "updater",
+                "failed to move current file {} out of the way: {err}",
+                target_path.display()
+            );
             let _ = fs::remove_file(staged_new);
             UpdateErrorKind::IoFailed
         })?;
     }
-    if fs::rename(staged_new, target_path).is_err() {
+    if let Err(err) = fs::rename(staged_new, target_path) {
+        log::warn!(
+            target: "updater",
+            "failed to replace {} with staged update: {err}",
+            target_path.display()
+        );
         if old_path.exists() {
-            let _ = fs::rename(&old_path, target_path);
+            if let Err(restore_err) = fs::rename(&old_path, target_path) {
+                log::error!(
+                    target: "updater",
+                    "failed to restore previous file {}: {restore_err}",
+                    target_path.display()
+                );
+            }
         }
         let _ = fs::remove_file(staged_new);
         return Err(UpdateErrorKind::IoFailed);
@@ -776,7 +807,13 @@ fn cleanup_legacy_framework_files(dir: &Path) {
     for name in LEGACY_FRAMEWORK_DEPENDENT_FILES {
         let path = dir.join(name);
         if path.exists() {
-            let _ = fs::remove_file(&path);
+            if let Err(err) = fs::remove_file(&path) {
+                log::debug!(
+                    target: "updater",
+                    "failed to remove legacy framework file {}: {err}",
+                    path.display()
+                );
+            }
         }
     }
 }
@@ -899,14 +936,18 @@ impl UpdaterHandle {
     }
 
     fn emit(&self, ev: AppEvent) {
-        let _ = self.event_tx.send(ev);
+        if self.event_tx.send(ev).is_err() {
+            log::debug!(target: "updater", "UI event channel closed; dropping updater event");
+        }
         unsafe {
-            let _ = PostMessageW(
+            if let Err(err) = PostMessageW(
                 HWND(self.notify_hwnd_raw as *mut _),
                 WM_APP_UPDATE_CHANGED,
                 WPARAM(0),
                 LPARAM(0),
-            );
+            ) {
+                log::debug!(target: "updater", "failed to notify UI of updater event: {err}");
+            }
         }
     }
 
@@ -988,7 +1029,9 @@ impl UpdaterHandle {
                     let pkg_path = velopack_root_dir()
                         .map(|root| {
                             let dir = root.join("packages");
-                            let _ = fs::create_dir_all(&dir);
+                            if let Err(err) = fs::create_dir_all(&dir) {
+                                log::warn!(target: "updater", "failed to create Velopack packages dir: {err}");
+                            }
                             dir.join(&pkg_name)
                         })
                         .unwrap_or_else(|| std::env::temp_dir().join(&pkg_name));
@@ -1011,7 +1054,9 @@ impl UpdaterHandle {
 
                     if let Err(err) = dl_res {
                         log::warn!(target: "updater", "update package download failed: {err:?}");
-                        let _ = fs::remove_file(&pkg_path);
+                        if let Err(rm_err) = fs::remove_file(&pkg_path) {
+                            log::debug!(target: "updater", "failed to clean partial update package: {rm_err}");
+                        }
                         handle.busy.store(false, Ordering::SeqCst);
                         handle.emit(AppEvent::UpdateStatusChanged {
                             status: UpdateStatus::Error(err),

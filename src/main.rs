@@ -188,9 +188,11 @@ impl AppState {
         unsafe {
             if enable {
                 // 10ms hits every 15.6ms Windows tick (~64fps); 16ms rounds up to 31.25ms (~32fps)
-                let _ = SetTimer(self.host.hwnd, TIMER_ANIM, 10, None);
-            } else {
-                let _ = KillTimer(self.host.hwnd, TIMER_ANIM);
+                if SetTimer(self.host.hwnd, TIMER_ANIM, 10, None) == 0 {
+                    log::warn!(target: "app", "failed to start animation timer");
+                }
+            } else if KillTimer(self.host.hwnd, TIMER_ANIM).is_err() {
+                log::debug!(target: "app", "failed to stop animation timer");
             }
         }
     }
@@ -202,9 +204,11 @@ impl AppState {
         self.lyrics_timer_on = enable;
         unsafe {
             if enable {
-                let _ = SetTimer(self.host.hwnd, TIMER_LYRICS, 100, None);
-            } else {
-                let _ = KillTimer(self.host.hwnd, TIMER_LYRICS);
+                if SetTimer(self.host.hwnd, TIMER_LYRICS, 100, None) == 0 {
+                    log::warn!(target: "app", "failed to start lyrics timer");
+                }
+            } else if KillTimer(self.host.hwnd, TIMER_LYRICS).is_err() {
+                log::debug!(target: "app", "failed to stop lyrics timer");
             }
         }
     }
@@ -216,9 +220,11 @@ impl AppState {
         self.progress_timer_on = enable;
         unsafe {
             if enable {
-                let _ = SetTimer(self.flyout.hwnd, TIMER_PROGRESS, 250, None);
-            } else {
-                let _ = KillTimer(self.flyout.hwnd, TIMER_PROGRESS);
+                if SetTimer(self.flyout.hwnd, TIMER_PROGRESS, 250, None) == 0 {
+                    log::warn!(target: "app", "failed to start progress timer");
+                }
+            } else if KillTimer(self.flyout.hwnd, TIMER_PROGRESS).is_err() {
+                log::debug!(target: "app", "failed to stop progress timer");
             }
         }
     }
@@ -1252,8 +1258,14 @@ impl AppState {
 
     fn toggle_flyout_mute(&mut self) {
         self.flyout.volume_muted = !self.flyout.volume_muted;
-        if !self.preview_mode {
-            let _ = audio::set_app_muted(&self.track.source_app_token, self.flyout.volume_muted);
+        if !self.preview_mode
+            && !audio::set_app_muted(&self.track.source_app_token, self.flyout.volume_muted)
+        {
+            log::warn!(
+                target: "audio",
+                "failed to set mute state for app={} (no matching WASAPI session)",
+                self.track.source_app_token
+            );
         }
     }
 
@@ -1633,7 +1645,11 @@ fn main() {
                 let cls = to_wide_null("NuggetySettings");
                 if let Ok(existing) = FindWindowW(PCWSTR(cls.as_ptr()), PCWSTR::null()) {
                     if !existing.0.is_null() {
-                        let _ = PostMessageW(existing, WM_APP_SHOW_SETTINGS, WPARAM(0), LPARAM(0));
+                        if let Err(err) =
+                            PostMessageW(existing, WM_APP_SHOW_SETTINGS, WPARAM(0), LPARAM(0))
+                        {
+                            log::debug!(target: "app", "failed to notify existing settings window: {err}");
+                        }
                     }
                 }
             }
@@ -1643,8 +1659,12 @@ fn main() {
             updater::cleanup_old_binary(after_update);
         }
 
-        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        if let Err(err) = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) {
+            log::debug!(target: "app", "SetProcessDpiAwarenessContext failed: {err}");
+        }
+        if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
+            log::warn!(target: "app", "UI thread CoInitializeEx failed");
+        }
         tray::enable_dark_menus();
 
         let Ok(ctx) = RenderContext::new() else {
@@ -1925,14 +1945,19 @@ fn main() {
             state.render_all();
         }
 
-        let _ = SetTimer(state.host.hwnd, TIMER_ANCHOR, 500, None);
+        if SetTimer(state.host.hwnd, TIMER_ANCHOR, 500, None) == 0 {
+            log::warn!(target: "app", "failed to start taskbar anchor timer");
+        }
         if !preview_mode {
-            let _ = SetTimer(
+            if SetTimer(
                 state.host.hwnd,
                 TIMER_UPDATE_CHECK,
                 UPDATE_POLL_INTERVAL_MS,
                 None,
-            );
+            ) == 0
+            {
+                log::warn!(target: "app", "failed to start update check timer");
+            }
             if updater::should_auto_check(state.last_update_check, updater::now_unix_secs()) {
                 if let Some(ref u) = state.updater {
                     u.check(false);

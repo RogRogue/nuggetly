@@ -657,7 +657,9 @@ fn delete_value(subkey: &str, value_name: &str) {
             return;
         }
         let name = to_wide_null(value_name);
-        let _ = RegDeleteValueW(hkey, PCWSTR(name.as_ptr()));
+        if RegDeleteValueW(hkey, PCWSTR(name.as_ptr())).is_err() {
+            log::debug!(target: "settings", "registry value not deleted (may be absent): {subkey}\\{value_name}");
+        }
         let _ = RegCloseKey(hkey);
     }
 }
