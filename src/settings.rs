@@ -357,7 +357,7 @@ pub fn set_show_controls(enabled: bool) {
 }
 
 pub fn get_show_visualizer() -> bool {
-    read_bool(SHOW_VISUALIZER_VALUE, false)
+    read_bool(SHOW_VISUALIZER_VALUE, true)
 }
 
 pub fn set_show_visualizer(enabled: bool) {

@@ -818,7 +818,7 @@ impl AppState {
                 settings::reset_all_settings();
                 self.lyrics_enabled = true;
                 self.controls_enabled = true;
-                self.show_visualizer = false;
+                self.show_visualizer = true;
                 self.position = WidgetPosition::Left;
                 self.taskbar_target = TaskbarTarget::Primary;
                 self.compact_taskbar_mode = CompactTaskbarMode::Auto;
