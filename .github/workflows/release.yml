@@ -50,25 +50,57 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
-      - name: Install Velopack CLI
+      - name: Cache NuGet packages and Velopack CLI
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.nuget/packages
+            ~/.dotnet/tools
+          key: ${{ runner.os }}-dotnet-vpk-${{ hashFiles('settings-ui/NuggetySettings.csproj') }}
+          restore-keys: |
+            ${{ runner.os }}-dotnet-vpk-
+
+      - name: Ensure Velopack CLI
         shell: pwsh
-        run: dotnet tool install -g vpk
+        run: |
+          $toolsDir = Join-Path $env:USERPROFILE ".dotnet\tools"
+          if ($env:PATH -notlike "*$toolsDir*") {
+            $toolsDir | Out-File -FilePath $env:GITHUB_PATH -Append
+            $env:PATH = "$toolsDir;$env:PATH"
+          }
+          if (-not (Get-Command vpk -ErrorAction SilentlyContinue)) {
+            dotnet tool install -g vpk
+          } else {
+            Write-Host "Using cached Velopack CLI"
+          }
 
       - name: Build, test, and package release
         shell: pwsh
         run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/package-release.ps1 -Version "${{ steps.version.outputs.version }}"
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.version.outputs.tag }}
-          name: Nuggety ${{ steps.version.outputs.tag }}
-          generate_release_notes: true
-          make_latest: "true"
-          fail_on_unmatched_files: true
-          files: |
-            dist/out/Nuggety-win-Setup.exe
-            dist/out/Nuggety-win-Portable.zip
-            dist/out/Nuggety-${{ steps.version.outputs.version }}-full.nupkg
-            dist/out/releases.win.json
-            dist/out/SHA256SUMS.txt
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.version.outputs.tag }}"
+          $ver = "${{ steps.version.outputs.version }}"
+          $files = @(
+            "dist/out/Nuggety-win-Setup.exe",
+            "dist/out/Nuggety-win-Portable.zip",
+            "dist/out/Nuggety-$ver-full.nupkg",
+            "dist/out/releases.win.json",
+            "dist/out/SHA256SUMS.txt"
+          )
+          foreach ($f in $files) {
+            if (-not (Test-Path $f)) { throw "Missing release artifact: $f" }
+          }
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $tag already exists; uploading updated assets..."
+            gh release upload $tag @files --clobber
+          } else {
+            Write-Host "Creating GitHub Release $tag..."
+            gh release create $tag @files --title "Nuggety $tag" --generate-notes --latest
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Failed to publish GitHub Release $tag" }
