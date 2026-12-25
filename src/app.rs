@@ -1221,16 +1221,12 @@ impl AppState {
         }
     }
 
-    pub(crate) fn copy_current_track(&mut self) -> bool {
+    pub(crate) fn copy_current_track(&self) -> bool {
         let text = format_track_copy_text(&self.track.title, &self.track.artist);
         if text.is_empty() {
             return false;
         }
-        let ok = copy_text_to_clipboard(&text);
-        if ok && self.flyout.visible {
-            self.flyout.copied_at = Some(Instant::now());
-        }
-        ok
+        copy_text_to_clipboard(&text)
     }
 
     pub(crate) fn toggle_flyout_mute(&mut self) {

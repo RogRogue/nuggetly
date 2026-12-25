@@ -362,7 +362,6 @@ pub(crate) unsafe extern "system" fn flyout_wndproc(
                     app.flyout.press_shuffle = false;
                     app.flyout.press_repeat = false;
                     app.flyout.press_mute = false;
-                    app.flyout.press_copy = false;
                     app.flyout.press_lyric = None;
                     app.render_all();
                 }
@@ -479,7 +478,6 @@ pub(crate) unsafe extern "system" fn flyout_wndproc(
                 app.flyout.press_repeat = false;
                 app.flyout.press_lyric = None;
                 app.flyout.press_mute = FlyoutWindow::hit_mute(x, y);
-                app.flyout.press_copy = FlyoutWindow::hit_copy(x, y);
 
                 let vol_open = app.flyout.is_volume_pill_interactive();
                 if let Some(ratio) = FlyoutWindow::hit_progress(x, y) {
@@ -544,7 +542,6 @@ pub(crate) unsafe extern "system" fn flyout_wndproc(
                 let wn = app.flyout.press_next;
                 let wr = app.flyout.press_repeat;
                 let wmute = app.flyout.press_mute;
-                let wcopy = app.flyout.press_copy;
                 let wlyric = app.flyout.press_lyric.take();
                 app.flyout.press_prev = false;
                 app.flyout.press_play = false;
@@ -552,7 +549,6 @@ pub(crate) unsafe extern "system" fn flyout_wndproc(
                 app.flyout.press_shuffle = false;
                 app.flyout.press_repeat = false;
                 app.flyout.press_mute = false;
-                app.flyout.press_copy = false;
 
                 if ws
                     && app.track.shuffle_enabled
@@ -588,8 +584,6 @@ pub(crate) unsafe extern "system" fn flyout_wndproc(
                     }
                 } else if wmute && FlyoutWindow::hit_mute(x, y) {
                     app.toggle_flyout_mute();
-                } else if wcopy && FlyoutWindow::hit_copy(x, y) {
-                    app.copy_current_track();
                 } else if FlyoutWindow::hit_cover(x, y) {
                     app.flyout.hide();
                     app.set_progress_timer(false);

@@ -42,9 +42,6 @@ pub struct FlyoutDrawParams<'a> {
     pub hover_volume: bool,
     pub hover_mute: bool,
     pub press_mute: bool,
-    pub hover_copy: bool,
-    pub press_copy: bool,
-    pub copied_feedback: bool,
     pub title_marquee: &'a mut MarqueeState,
     pub is_light: bool,
     pub accent_rgb: Option<(f32, f32, f32)>,
@@ -157,15 +154,6 @@ pub fn flyout_repeat_rect(width_dip: f32) -> D2D_RECT_F {
         top: 134.0,
         right: left + 36.0,
         bottom: 166.0,
-    }
-}
-
-pub fn flyout_copy_rect(width_dip: f32) -> D2D_RECT_F {
-    D2D_RECT_F {
-        left: width_dip - 36.0,
-        top: 14.0,
-        right: width_dip - 12.0,
-        bottom: 38.0,
     }
 }
 
@@ -356,7 +344,6 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
 
         // Right metadata block
         let info_left = 112.0;
-        let title_width = (p.width_dip - 42.0 - info_left).max(40.0);
         let info_width = (p.width_dip - 14.0 - info_left).max(40.0);
         let has_album = !p.album.trim().is_empty();
         let base_y = if has_album { 28.0 } else { 37.0 };
@@ -372,31 +359,11 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
             palette.text(0.98),
             info_left,
             base_y,
-            title_width,
+            info_width,
             20.0,
             p.title_marquee,
             1.0,
             p.reduced_motion,
-        );
-
-        // Quick copy track info button in top-right corner
-        draw_icon_button(
-            rt,
-            flyout_copy_rect(p.width_dip),
-            6.0,
-            if p.copied_feedback {
-                "\u{E73E}"
-            } else {
-                "\u{E8C8}"
-            },
-            &ctx.fmt_fl_icon_sm,
-            p.hover_copy,
-            p.press_copy,
-            false,
-            true,
-            p.copied_feedback,
-            ink,
-            &palette,
         );
 
         draw_simple_text(

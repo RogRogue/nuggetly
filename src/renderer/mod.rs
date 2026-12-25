@@ -4,10 +4,9 @@ mod primitives;
 mod taskbar;
 
 pub use flyout::{
-    draw_flyout, flyout_copy_rect, flyout_cover_rect, flyout_lyric_row_rect, flyout_mute_rect,
-    flyout_next_rect, flyout_play_rect, flyout_prev_rect, flyout_progress_hit_rect,
-    flyout_repeat_rect, flyout_shuffle_rect, flyout_volume_hit_rect, flyout_volume_pill_rect,
-    FlyoutDrawParams,
+    draw_flyout, flyout_cover_rect, flyout_lyric_row_rect, flyout_mute_rect, flyout_next_rect,
+    flyout_play_rect, flyout_prev_rect, flyout_progress_hit_rect, flyout_repeat_rect,
+    flyout_shuffle_rect, flyout_volume_hit_rect, flyout_volume_pill_rect, FlyoutDrawParams,
 };
 #[cfg(test)]
 pub use flyout::flyout_lyric_transition;
@@ -661,8 +660,6 @@ mod tests {
         let repeat = flyout_repeat_rect(w);
         let pill = flyout_volume_pill_rect(w);
         let vol = flyout_volume_hit_rect(w);
-        let copy = flyout_copy_rect(w);
-        let cover = flyout_cover_rect();
         assert!(shuffle.left >= 14.0);
         assert!(shuffle.right < prev.left);
         assert!(prev.right < play.left);
@@ -680,7 +677,6 @@ mod tests {
         assert!(pill.right <= w);
         assert!(vol.left > pill.left + 30.0);
         assert!(vol.right < mute.left);
-        assert!(copy.left > cover.right && copy.right <= w);
 
         let first_lyric = flyout_lyric_row_rect(w, 0);
         assert!(first_lyric.top > mute.bottom);

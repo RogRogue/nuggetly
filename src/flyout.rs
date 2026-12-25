@@ -1,8 +1,8 @@
 use crate::renderer::{
-    draw_flyout, flyout_copy_rect, flyout_cover_rect, flyout_lyric_row_rect, flyout_mute_rect,
-    flyout_next_rect, flyout_play_rect, flyout_prev_rect, flyout_progress_hit_rect,
-    flyout_repeat_rect, flyout_shuffle_rect, flyout_volume_hit_rect, flyout_volume_pill_rect,
-    point_in_rect, FlyoutDrawParams, LayeredSurface, MarqueeState, RenderContext,
+    draw_flyout, flyout_cover_rect, flyout_lyric_row_rect, flyout_mute_rect, flyout_next_rect,
+    flyout_play_rect, flyout_prev_rect, flyout_progress_hit_rect, flyout_repeat_rect,
+    flyout_shuffle_rect, flyout_volume_hit_rect, flyout_volume_pill_rect, point_in_rect,
+    FlyoutDrawParams, LayeredSurface, MarqueeState, RenderContext,
 };
 use crate::state::{to_wide_null, RepeatMode};
 use std::ffi::c_void;
@@ -86,9 +86,6 @@ pub struct FlyoutWindow {
     pub volume_wheel_until: Option<Instant>,
     pub volume_percent: u32,
     pub volume_muted: bool,
-    pub hover_copy: bool,
-    pub press_copy: bool,
-    pub copied_at: Option<Instant>,
     pub drag: Option<FlyoutDrag>,
     pub title_marquee: MarqueeState,
     pub keep_open_preview: bool,
@@ -194,9 +191,6 @@ impl FlyoutWindow {
                 volume_wheel_until: None,
                 volume_percent: 100,
                 volume_muted: false,
-                hover_copy: false,
-                press_copy: false,
-                copied_at: None,
                 drag: None,
                 title_marquee: MarqueeState::default(),
                 keep_open_preview,
@@ -305,9 +299,6 @@ impl FlyoutWindow {
         self.volume_pill_t = 0.0;
         self.volume_pill_anim = None;
         self.volume_wheel_until = None;
-        self.hover_copy = false;
-        self.press_copy = false;
-        self.copied_at = None;
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
@@ -420,15 +411,6 @@ impl FlyoutWindow {
             _ => pos_ms,
         };
 
-        let copied_feedback = match self.copied_at {
-            Some(at) if at.elapsed().as_secs_f32() < 1.2 => true,
-            Some(_) => {
-                self.copied_at = None;
-                false
-            }
-            None => false,
-        };
-
         let wheel_active = match self.volume_wheel_until {
             Some(until) if Instant::now() < until => true,
             Some(_) => {
@@ -493,9 +475,6 @@ impl FlyoutWindow {
                 hover_volume: self.hover_volume,
                 hover_mute: self.hover_mute,
                 press_mute: self.press_mute,
-                hover_copy: self.hover_copy,
-                press_copy: self.press_copy,
-                copied_feedback,
                 title_marquee: &mut self.title_marquee,
                 is_light,
                 accent_rgb,
@@ -507,7 +486,7 @@ impl FlyoutWindow {
                 high_contrast,
             },
         );
-        anim |= lyric_anim_active || copied_feedback || pill_anim_active;
+        anim |= lyric_anim_active || pill_anim_active;
 
         let mut y_offset = 0i32;
         let mut alpha = 255u8;
@@ -579,7 +558,6 @@ impl FlyoutWindow {
         let hrepeat = !next_expanded
             && repeat_enabled
             && point_in_rect(x_dip, y_dip, flyout_repeat_rect(FLYOUT_WIDTH_DIP));
-        let hcopy = point_in_rect(x_dip, y_dip, flyout_copy_rect(FLYOUT_WIDTH_DIP));
         let hlyric = self.hit_lyric_slot(x_dip, y_dip, lyric_targets);
 
         let changed = hp != self.hover_progress
@@ -591,7 +569,6 @@ impl FlyoutWindow {
             || hmute != self.hover_mute
             || hvol != self.hover_volume
             || next_expanded != self.volume_expanded
-            || hcopy != self.hover_copy
             || hlyric != self.hover_lyric;
 
         self.hover_progress = hp;
@@ -604,7 +581,6 @@ impl FlyoutWindow {
         self.hover_mute = hmute;
         self.hover_volume = hvol;
         self.volume_expanded = next_expanded;
-        self.hover_copy = hcopy;
         self.hover_lyric = hlyric;
         changed
     }
@@ -619,7 +595,6 @@ impl FlyoutWindow {
             || self.hover_repeat
             || self.hover_mute
             || self.hover_volume
-            || self.hover_copy
             || self.hover_lyric.is_some()
             || self.drag.is_some()
     }
@@ -640,8 +615,6 @@ impl FlyoutWindow {
             || self.press_mute
             || self.hover_volume
             || self.volume_expanded
-            || self.hover_copy
-            || self.press_copy
             || self.hover_lyric.is_some()
             || self.press_lyric.is_some();
         self.hover_progress = false;
@@ -660,8 +633,6 @@ impl FlyoutWindow {
         self.press_mute = false;
         self.hover_volume = false;
         self.volume_expanded = false;
-        self.hover_copy = false;
-        self.press_copy = false;
         self.hover_lyric = None;
         self.press_lyric = None;
         changed
@@ -669,10 +640,6 @@ impl FlyoutWindow {
 
     pub fn hit_cover(x_dip: f32, y_dip: f32) -> bool {
         point_in_rect(x_dip, y_dip, flyout_cover_rect())
-    }
-
-    pub fn hit_copy(x_dip: f32, y_dip: f32) -> bool {
-        point_in_rect(x_dip, y_dip, flyout_copy_rect(FLYOUT_WIDTH_DIP))
     }
 
     pub fn hit_progress(x_dip: f32, y_dip: f32) -> Option<f32> {
