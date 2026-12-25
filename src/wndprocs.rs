@@ -465,6 +465,7 @@ pub(crate) unsafe extern "system" fn flyout_wndproc(
                     if step > 0 {
                         app.flyout.volume_muted = false;
                     }
+                    app.flyout.pulse_volume_pill();
                     app.render_all();
                 }
                 Some(LRESULT(0))
@@ -480,9 +481,11 @@ pub(crate) unsafe extern "system" fn flyout_wndproc(
                 app.flyout.press_mute = FlyoutWindow::hit_mute(x, y);
                 app.flyout.press_copy = FlyoutWindow::hit_copy(x, y);
 
+                let vol_open = app.flyout.is_volume_pill_interactive();
                 if let Some(ratio) = FlyoutWindow::hit_progress(x, y) {
                     app.flyout.start_drag(FlyoutDrag::Progress(ratio));
-                } else if let Some(ratio) = FlyoutWindow::hit_volume(x, y) {
+                } else if vol_open && FlyoutWindow::hit_volume(x, y).is_some() {
+                    let ratio = FlyoutWindow::volume_ratio_at(x);
                     app.flyout.start_drag(FlyoutDrag::Volume(ratio));
                     let pct = (ratio * 100.0).round() as u32;
                     app.set_flyout_volume(pct);
@@ -497,9 +500,10 @@ pub(crate) unsafe extern "system" fn flyout_wndproc(
                         point_in_rect(x, y, renderer::flyout_prev_rect(FLYOUT_WIDTH_DIP));
                     app.flyout.press_play =
                         point_in_rect(x, y, renderer::flyout_play_rect(FLYOUT_WIDTH_DIP));
-                    app.flyout.press_next =
-                        point_in_rect(x, y, renderer::flyout_next_rect(FLYOUT_WIDTH_DIP));
-                    app.flyout.press_repeat = app.track.repeat_enabled
+                    app.flyout.press_next = !vol_open
+                        && point_in_rect(x, y, renderer::flyout_next_rect(FLYOUT_WIDTH_DIP));
+                    app.flyout.press_repeat = !vol_open
+                        && app.track.repeat_enabled
                         && point_in_rect(x, y, renderer::flyout_repeat_rect(FLYOUT_WIDTH_DIP));
                     let targets = app.current_flyout_lyric_targets();
                     app.flyout.press_lyric = app

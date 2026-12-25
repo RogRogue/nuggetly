@@ -37,6 +37,7 @@ pub struct FlyoutDrawParams<'a> {
     pub repeat_enabled: bool,
     pub volume_percent: u32,
     pub volume_muted: bool,
+    pub volume_pill_t: f32,
     pub dragging_volume: Option<f32>,
     pub hover_volume: bool,
     pub hover_mute: bool,
@@ -56,11 +57,11 @@ pub struct FlyoutDrawParams<'a> {
 }
 
 pub const FLYOUT_LYRIC_ROWS: [(f32, f32); 5] = [
-    (209.0, 228.0),
-    (229.0, 250.0),
-    (253.0, 281.0),
-    (284.0, 305.0),
-    (306.0, 325.0),
+    (185.0, 204.0),
+    (205.0, 226.0),
+    (229.0, 257.0),
+    (260.0, 281.0),
+    (282.0, 301.0),
 ];
 
 pub fn flyout_lyric_row_rect(width_dip: f32, slot: usize) -> D2D_RECT_F {
@@ -170,19 +171,28 @@ pub fn flyout_copy_rect(width_dip: f32) -> D2D_RECT_F {
 
 pub fn flyout_mute_rect() -> D2D_RECT_F {
     D2D_RECT_F {
-        left: 14.0,
-        top: 172.0,
-        right: 38.0,
-        bottom: 196.0,
+        left: 326.0,
+        top: 138.0,
+        right: 350.0,
+        bottom: 162.0,
+    }
+}
+
+pub fn flyout_volume_pill_rect(width_dip: f32) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left: 208.0,
+        top: 136.0,
+        right: width_dip - 10.0,
+        bottom: 164.0,
     }
 }
 
 pub fn flyout_volume_hit_rect(width_dip: f32) -> D2D_RECT_F {
     D2D_RECT_F {
-        left: 44.0,
-        top: 174.0,
-        right: width_dip - 48.0,
-        bottom: 194.0,
+        left: 248.0,
+        top: 138.0,
+        right: width_dip - 42.0,
+        bottom: 162.0,
     }
 }
 
@@ -571,40 +581,44 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
             ink,
             &palette,
         );
-        draw_icon_button(
-            rt,
-            flyout_next_rect(p.width_dip),
-            6.0,
-            "\u{E893}",
-            &ctx.fmt_fl_icon_sm,
-            p.hover_next,
-            p.press_next,
-            false,
-            true,
-            false,
-            ink,
-            &palette,
-        );
-        draw_icon_button(
-            rt,
-            flyout_repeat_rect(p.width_dip),
-            6.0,
-            if p.repeat_mode == RepeatMode::Track {
-                "\u{E8ED}"
-            } else {
-                "\u{E8EE}"
-            },
-            &ctx.fmt_fl_icon_sm,
-            p.hover_repeat,
-            p.press_repeat,
-            false,
-            p.repeat_enabled,
-            p.repeat_mode != RepeatMode::None,
-            ink,
-            &palette,
-        );
+        let pill_t = p.volume_pill_t.clamp(0.0, 1.0);
+        if pill_t < 0.25 {
+            draw_icon_button(
+                rt,
+                flyout_next_rect(p.width_dip),
+                6.0,
+                "\u{E893}",
+                &ctx.fmt_fl_icon_sm,
+                p.hover_next,
+                p.press_next,
+                false,
+                true,
+                false,
+                ink,
+                &palette,
+            );
+            draw_icon_button(
+                rt,
+                flyout_repeat_rect(p.width_dip),
+                6.0,
+                if p.repeat_mode == RepeatMode::Track {
+                    "\u{E8ED}"
+                } else {
+                    "\u{E8EE}"
+                },
+                &ctx.fmt_fl_icon_sm,
+                p.hover_repeat,
+                p.press_repeat,
+                false,
+                p.repeat_enabled,
+                p.repeat_mode != RepeatMode::None,
+                ink,
+                &palette,
+            );
+        }
 
-        // Volume row: mute button, interactive slider, and percentage indicator
+        // Compact speaker icon at rest; smoothly expands into an inline frosted volume pill
+        // on hover, slider drag, or mouse-wheel scroll (zero extra vertical height).
         let vol_ratio = match p.dragging_volume {
             Some(r) => r.clamp(0.0, 1.0),
             None => {
@@ -622,7 +636,7 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
         } else {
             p.volume_percent.min(100)
         };
-        let speaker_glyph = if p.volume_muted && p.dragging_volume.is_none() || display_vol_pct == 0 {
+        let speaker_glyph = if (p.volume_muted && p.dragging_volume.is_none()) || display_vol_pct == 0 {
             "\u{E74F}"
         } else if display_vol_pct <= 33 {
             "\u{E993}"
@@ -631,6 +645,140 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
         } else {
             "\u{E767}"
         };
+
+        if pill_t > 0.01 {
+            let full_pill = flyout_volume_pill_rect(p.width_dip);
+            let collapsed_left = flyout_mute_rect().left - 2.0;
+            let cur_left = collapsed_left + (full_pill.left - collapsed_left) * pill_t;
+            let pill_rr = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: cur_left,
+                    top: full_pill.top,
+                    right: full_pill.right,
+                    bottom: full_pill.bottom,
+                },
+                radiusX: 14.0,
+                radiusY: 14.0,
+            };
+            let pill_bg = if palette.high_contrast {
+                palette.opaque_bg()
+            } else if p.is_light {
+                Rgba(0.97, 0.97, 0.99, 0.94 * pill_t)
+            } else {
+                Rgba(0.14, 0.14, 0.17, 0.94 * pill_t)
+            };
+            if let Ok(pb) = solid_brush(rt, pill_bg) {
+                rt.FillRoundedRectangle(&pill_rr, &pb);
+            }
+            let pill_border = if palette.high_contrast {
+                palette.border(1.0)
+            } else if p.is_light {
+                Rgba(0.0, 0.0, 0.0, 0.10 * pill_t)
+            } else {
+                Rgba(1.0, 1.0, 1.0, 0.12 * pill_t)
+            };
+            if let Ok(bd) = solid_brush(rt, pill_border) {
+                rt.DrawRoundedRectangle(&pill_rr, &bd, 1.0, None);
+            }
+
+            if pill_t > 0.45 {
+                let content_alpha = ((pill_t - 0.45) / 0.55).clamp(0.0, 1.0);
+                let vol_hit = flyout_volume_hit_rect(p.width_dip);
+                let vol_active = p.hover_volume || p.dragging_volume.is_some();
+                let vol_bar_h = if vol_active { 4.0 } else { 2.5 };
+                let vol_bar_top = 150.0 - vol_bar_h * 0.5;
+                let vol_track = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: vol_hit.left,
+                        top: vol_bar_top,
+                        right: vol_hit.right,
+                        bottom: vol_bar_top + vol_bar_h,
+                    },
+                    radiusX: vol_bar_h * 0.5,
+                    radiusY: vol_bar_h * 0.5,
+                };
+                let vol_track_col = if palette.high_contrast {
+                    palette.border(1.0)
+                } else {
+                    Rgba(
+                        ink,
+                        ink,
+                        ink,
+                        (if p.is_light { 0.15 } else { 0.18 }) * content_alpha,
+                    )
+                };
+                if let Ok(tb) = solid_brush(rt, vol_track_col) {
+                    rt.FillRoundedRectangle(&vol_track, &tb);
+                }
+
+                let vol_fill_w = (vol_hit.right - vol_hit.left) * vol_ratio;
+                let vol_fill_col = if palette.high_contrast {
+                    palette.highlight()
+                } else if p.volume_muted && p.dragging_volume.is_none() {
+                    Rgba(ink, ink, ink, 0.35 * content_alpha)
+                } else {
+                    palette.accent((if vol_active { 1.0 } else { 0.90 }) * content_alpha)
+                };
+                if vol_fill_w > 0.5 {
+                    let fill_rr = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: vol_hit.left,
+                            top: vol_bar_top,
+                            right: vol_hit.left + vol_fill_w,
+                            bottom: vol_bar_top + vol_bar_h,
+                        },
+                        radiusX: vol_bar_h * 0.5,
+                        radiusY: vol_bar_h * 0.5,
+                    };
+                    if let Ok(fb) = solid_brush(rt, vol_fill_col) {
+                        rt.FillRoundedRectangle(&fill_rr, &fb);
+                    }
+                }
+
+                let cx = vol_hit.left + vol_fill_w;
+                if vol_active && !palette.high_contrast {
+                    let halo = D2D1_ELLIPSE {
+                        point: D2D_POINT_2F { x: cx, y: 150.0 },
+                        radiusX: 7.5,
+                        radiusY: 7.5,
+                    };
+                    let (hr, hg, hb) = palette.accent.unwrap_or((ink, ink, ink));
+                    if let Ok(hb_brush) = solid_brush(rt, Rgba(hr, hg, hb, 0.24 * content_alpha)) {
+                        rt.FillEllipse(&halo, &hb_brush);
+                    }
+                }
+                let thumb_r = if vol_active { 4.5 } else { 3.5 };
+                let thumb = D2D1_ELLIPSE {
+                    point: D2D_POINT_2F { x: cx, y: 150.0 },
+                    radiusX: thumb_r,
+                    radiusY: thumb_r,
+                };
+                if let Ok(fb) = solid_brush(rt, vol_fill_col) {
+                    rt.FillEllipse(&thumb, &fb);
+                }
+
+                let vol_pct_text = format!("{display_vol_pct}%");
+                let text_alpha = (if vol_active {
+                    0.90
+                } else if p.volume_muted {
+                    0.45
+                } else {
+                    0.72
+                }) * content_alpha;
+                draw_simple_text(
+                    rt,
+                    &vol_pct_text,
+                    &ctx.fmt_fl_time_r,
+                    palette.text(text_alpha),
+                    D2D_RECT_F {
+                        left: full_pill.left + 4.0,
+                        top: 142.0,
+                        right: vol_hit.left - 6.0,
+                        bottom: 158.0,
+                    },
+                );
+            }
+        }
 
         draw_icon_button(
             rt,
@@ -647,102 +795,12 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
             &palette,
         );
 
-        let vol_hit = flyout_volume_hit_rect(p.width_dip);
-        let vol_active = p.hover_volume || p.dragging_volume.is_some();
-        let vol_bar_h = if vol_active { 4.5 } else { 3.0 };
-        let vol_bar_top = 184.0 - vol_bar_h * 0.5;
-        let vol_track = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                left: vol_hit.left,
-                top: vol_bar_top,
-                right: vol_hit.right,
-                bottom: vol_bar_top + vol_bar_h,
-            },
-            radiusX: vol_bar_h * 0.5,
-            radiusY: vol_bar_h * 0.5,
-        };
-        let vol_track_col = if palette.high_contrast {
-            palette.border(1.0)
-        } else {
-            Rgba(ink, ink, ink, if p.is_light { 0.14 } else { 0.16 })
-        };
-        if let Ok(tb) = solid_brush(rt, vol_track_col) {
-            rt.FillRoundedRectangle(&vol_track, &tb);
-        }
-
-        let vol_fill_w = (vol_hit.right - vol_hit.left) * vol_ratio;
-        let vol_fill_col = if palette.high_contrast {
-            palette.highlight()
-        } else if p.volume_muted && p.dragging_volume.is_none() {
-            Rgba(ink, ink, ink, 0.35)
-        } else {
-            palette.accent(if vol_active { 1.0 } else { 0.88 })
-        };
-        if vol_fill_w > 0.5 {
-            let fill_rr = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: vol_hit.left,
-                    top: vol_bar_top,
-                    right: vol_hit.left + vol_fill_w,
-                    bottom: vol_bar_top + vol_bar_h,
-                },
-                radiusX: vol_bar_h * 0.5,
-                radiusY: vol_bar_h * 0.5,
-            };
-            if let Ok(fb) = solid_brush(rt, vol_fill_col) {
-                rt.FillRoundedRectangle(&fill_rr, &fb);
-            }
-        }
-        if vol_active {
-            let cx = vol_hit.left + vol_fill_w;
-            if !palette.high_contrast {
-                let halo = D2D1_ELLIPSE {
-                    point: D2D_POINT_2F { x: cx, y: 184.0 },
-                    radiusX: 8.5,
-                    radiusY: 8.5,
-                };
-                let (hr, hg, hb) = palette.accent.unwrap_or((ink, ink, ink));
-                if let Ok(hb_brush) = solid_brush(rt, Rgba(hr, hg, hb, 0.24)) {
-                    rt.FillEllipse(&halo, &hb_brush);
-                }
-            }
-            let thumb = D2D1_ELLIPSE {
-                point: D2D_POINT_2F { x: cx, y: 184.0 },
-                radiusX: 5.0,
-                radiusY: 5.0,
-            };
-            if let Ok(fb) = solid_brush(rt, vol_fill_col) {
-                rt.FillEllipse(&thumb, &fb);
-            }
-        }
-
-        let vol_pct_text = format!("{display_vol_pct}%");
-        let vol_text_alpha = if vol_active {
-            0.88
-        } else if p.volume_muted {
-            0.40
-        } else {
-            0.60
-        };
-        draw_simple_text(
-            rt,
-            &vol_pct_text,
-            &ctx.fmt_fl_time_r,
-            palette.text(vol_text_alpha),
-            D2D_RECT_F {
-                left: p.width_dip - 44.0,
-                top: 176.0,
-                right: p.width_dip - 14.0,
-                bottom: 192.0,
-            },
-        );
-
         // Optional 5-line synced lyrics panel at bottom of flyout
         if let Some(lines) = p.flyout_lyrics {
             let card = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: 10.0,
-                    top: 202.0,
+                    top: 178.0,
                     right: p.width_dip - 10.0,
                     bottom: p.height_dip - 10.0,
                 },
@@ -773,10 +831,10 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
                 };
                 if let Ok(tb) = solid_brush(rt, top_edge) {
                     rt.DrawLine(
-                        D2D_POINT_2F { x: 18.0, y: 203.0 },
+                        D2D_POINT_2F { x: 18.0, y: 179.0 },
                         D2D_POINT_2F {
                             x: p.width_dip - 18.0,
-                            y: 203.0,
+                            y: 179.0,
                         },
                         &tb,
                         1.0,
@@ -830,9 +888,9 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
             let bar = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: 20.0,
-                    top: 260.0,
+                    top: 236.0,
                     right: 22.5,
-                    bottom: 274.0,
+                    bottom: 250.0,
                 },
                 radiusX: 1.25,
                 radiusY: 1.25,
@@ -853,7 +911,7 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
 
             let clip = D2D_RECT_F {
                 left: 10.0,
-                top: 204.0,
+                top: 180.0,
                 right: p.width_dip - 10.0,
                 bottom: p.height_dip - 12.0,
             };

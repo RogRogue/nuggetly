@@ -1,12 +1,12 @@
 use crate::renderer::{
     draw_flyout, flyout_copy_rect, flyout_cover_rect, flyout_lyric_row_rect, flyout_mute_rect,
     flyout_next_rect, flyout_play_rect, flyout_prev_rect, flyout_progress_hit_rect,
-    flyout_repeat_rect, flyout_shuffle_rect, flyout_volume_hit_rect, point_in_rect,
-    FlyoutDrawParams, LayeredSurface, MarqueeState, RenderContext,
+    flyout_repeat_rect, flyout_shuffle_rect, flyout_volume_hit_rect, flyout_volume_pill_rect,
+    point_in_rect, FlyoutDrawParams, LayeredSurface, MarqueeState, RenderContext,
 };
 use crate::state::{to_wide_null, RepeatMode};
 use std::ffi::c_void;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows::core::{s, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -23,8 +23,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 pub const FLYOUT_WIDTH_DIP: f32 = 364.0;
-pub const FLYOUT_HEIGHT_DIP: f32 = 206.0;
-pub const FLYOUT_HEIGHT_LYRICS_DIP: f32 = 342.0;
+pub const FLYOUT_HEIGHT_DIP: f32 = 182.0;
+pub const FLYOUT_HEIGHT_LYRICS_DIP: f32 = 318.0;
 
 #[derive(Clone, Copy, Debug)]
 pub enum FlyoutDrag {
@@ -80,6 +80,10 @@ pub struct FlyoutWindow {
     pub hover_mute: bool,
     pub press_mute: bool,
     pub hover_volume: bool,
+    pub volume_expanded: bool,
+    pub volume_pill_t: f32,
+    pub volume_pill_anim: Option<(Instant, f32, f32)>,
+    pub volume_wheel_until: Option<Instant>,
     pub volume_percent: u32,
     pub volume_muted: bool,
     pub hover_copy: bool,
@@ -184,6 +188,10 @@ impl FlyoutWindow {
                 hover_mute: false,
                 press_mute: false,
                 hover_volume: false,
+                volume_expanded: false,
+                volume_pill_t: 0.0,
+                volume_pill_anim: None,
+                volume_wheel_until: None,
                 volume_percent: 100,
                 volume_muted: false,
                 hover_copy: false,
@@ -293,6 +301,10 @@ impl FlyoutWindow {
         self.hover_mute = false;
         self.press_mute = false;
         self.hover_volume = false;
+        self.volume_expanded = false;
+        self.volume_pill_t = 0.0;
+        self.volume_pill_anim = None;
+        self.volume_wheel_until = None;
         self.hover_copy = false;
         self.press_copy = false;
         self.copied_at = None;
@@ -328,6 +340,25 @@ impl FlyoutWindow {
         match self.drag {
             Some(FlyoutDrag::Volume(r)) => Some(r.clamp(0.0, 1.0)),
             _ => None,
+        }
+    }
+
+    pub fn is_volume_pill_interactive(&self) -> bool {
+        self.volume_expanded || self.dragging_volume().is_some() || self.volume_pill_t > 0.45
+    }
+
+    pub fn pulse_volume_pill(&mut self) {
+        self.volume_wheel_until = Some(Instant::now() + Duration::from_millis(1300));
+        self.set_volume_pill_target(1.0);
+    }
+
+    fn set_volume_pill_target(&mut self, target: f32) {
+        let already_targeting = self
+            .volume_pill_anim
+            .map(|(_, _, dst)| (dst - target).abs() < 0.01)
+            .unwrap_or((self.volume_pill_t - target).abs() < 0.01);
+        if !already_targeting {
+            self.volume_pill_anim = Some((Instant::now(), self.volume_pill_t, target));
         }
     }
 
@@ -398,6 +429,35 @@ impl FlyoutWindow {
             None => false,
         };
 
+        let wheel_active = match self.volume_wheel_until {
+            Some(until) if Instant::now() < until => true,
+            Some(_) => {
+                self.volume_wheel_until = None;
+                false
+            }
+            None => false,
+        };
+        let want_pill = self.volume_expanded || dragging_volume.is_some() || wheel_active;
+        let pill_target = if want_pill { 1.0 } else { 0.0 };
+        let mut pill_anim_active = wheel_active;
+        if reduced_motion {
+            self.volume_pill_t = pill_target;
+            self.volume_pill_anim = None;
+        } else {
+            self.set_volume_pill_target(pill_target);
+            if let Some((start, from, dst)) = self.volume_pill_anim {
+                let raw = (start.elapsed().as_secs_f32() / 0.13).clamp(0.0, 1.0);
+                let ease = 1.0 - (1.0 - raw).powi(3);
+                self.volume_pill_t = from + (dst - from) * ease;
+                if raw < 1.0 {
+                    pill_anim_active = true;
+                } else {
+                    self.volume_pill_t = dst;
+                    self.volume_pill_anim = None;
+                }
+            }
+        }
+
         let mut anim = draw_flyout(
             ctx,
             &self.surface,
@@ -428,6 +488,7 @@ impl FlyoutWindow {
                 repeat_enabled,
                 volume_percent: self.volume_percent,
                 volume_muted: self.volume_muted,
+                volume_pill_t: self.volume_pill_t,
                 dragging_volume,
                 hover_volume: self.hover_volume,
                 hover_mute: self.hover_mute,
@@ -446,7 +507,7 @@ impl FlyoutWindow {
                 high_contrast,
             },
         );
-        anim |= lyric_anim_active || copied_feedback;
+        anim |= lyric_anim_active || copied_feedback || pill_anim_active;
 
         let mut y_offset = 0i32;
         let mut alpha = 255u8;
@@ -506,13 +567,18 @@ impl FlyoutWindow {
         let hp = point_in_rect(x_dip, y_dip, flyout_progress_hit_rect(FLYOUT_WIDTH_DIP));
         let hprev = point_in_rect(x_dip, y_dip, flyout_prev_rect(FLYOUT_WIDTH_DIP));
         let hplay = point_in_rect(x_dip, y_dip, flyout_play_rect(FLYOUT_WIDTH_DIP));
-        let hnext = point_in_rect(x_dip, y_dip, flyout_next_rect(FLYOUT_WIDTH_DIP));
         let hshuffle = shuffle_enabled
             && point_in_rect(x_dip, y_dip, flyout_shuffle_rect(FLYOUT_WIDTH_DIP));
-        let hrepeat =
-            repeat_enabled && point_in_rect(x_dip, y_dip, flyout_repeat_rect(FLYOUT_WIDTH_DIP));
         let hmute = point_in_rect(x_dip, y_dip, flyout_mute_rect());
-        let hvol = point_in_rect(x_dip, y_dip, flyout_volume_hit_rect(FLYOUT_WIDTH_DIP));
+        let in_pill = point_in_rect(x_dip, y_dip, flyout_volume_pill_rect(FLYOUT_WIDTH_DIP));
+        let was_open = self.volume_expanded || self.volume_pill_t > 0.35;
+        let next_expanded = hmute || (was_open && in_pill);
+        let hvol = next_expanded
+            && point_in_rect(x_dip, y_dip, flyout_volume_hit_rect(FLYOUT_WIDTH_DIP));
+        let hnext = !next_expanded && point_in_rect(x_dip, y_dip, flyout_next_rect(FLYOUT_WIDTH_DIP));
+        let hrepeat = !next_expanded
+            && repeat_enabled
+            && point_in_rect(x_dip, y_dip, flyout_repeat_rect(FLYOUT_WIDTH_DIP));
         let hcopy = point_in_rect(x_dip, y_dip, flyout_copy_rect(FLYOUT_WIDTH_DIP));
         let hlyric = self.hit_lyric_slot(x_dip, y_dip, lyric_targets);
 
@@ -524,6 +590,7 @@ impl FlyoutWindow {
             || hrepeat != self.hover_repeat
             || hmute != self.hover_mute
             || hvol != self.hover_volume
+            || next_expanded != self.volume_expanded
             || hcopy != self.hover_copy
             || hlyric != self.hover_lyric;
 
@@ -536,6 +603,7 @@ impl FlyoutWindow {
         self.hover_repeat = hrepeat;
         self.hover_mute = hmute;
         self.hover_volume = hvol;
+        self.volume_expanded = next_expanded;
         self.hover_copy = hcopy;
         self.hover_lyric = hlyric;
         changed
@@ -571,6 +639,7 @@ impl FlyoutWindow {
             || self.hover_mute
             || self.press_mute
             || self.hover_volume
+            || self.volume_expanded
             || self.hover_copy
             || self.press_copy
             || self.hover_lyric.is_some()
@@ -590,6 +659,7 @@ impl FlyoutWindow {
         self.hover_mute = false;
         self.press_mute = false;
         self.hover_volume = false;
+        self.volume_expanded = false;
         self.hover_copy = false;
         self.press_copy = false;
         self.hover_lyric = None;
