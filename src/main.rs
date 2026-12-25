@@ -72,7 +72,10 @@ pub(crate) const TIMER_ANIM: usize = 1;
 pub(crate) const TIMER_LYRICS: usize = 2;
 pub(crate) const TIMER_ANCHOR: usize = 3;
 pub(crate) const TIMER_PROGRESS: usize = 4;
+pub(crate) const TIMER_TB_PROGRESS: usize = 5;
 pub(crate) const TIMER_UPDATE_CHECK: usize = 6;
+pub(crate) const ANCHOR_ACTIVE_INTERVAL_MS: u32 = 500;
+pub(crate) const ANCHOR_IDLE_INTERVAL_MS: u32 = 2_500;
 const UPDATE_POLL_INTERVAL_MS: u32 = 3_600_000;
 
 pub(crate) const LYRIC_LEAD_MS: i64 = 150;
@@ -357,6 +360,7 @@ fn main() {
             preview_start: Instant::now(),
             track: TrackInfo::inactive(),
             last_thumb_ptr: 0,
+            last_flyout_thumb_ptr: 0,
             last_lyrics_key: String::new(),
             lyrics: None,
             lyrics_enabled,
@@ -369,6 +373,8 @@ fn main() {
             anim_timer_on: false,
             lyrics_timer_on: false,
             progress_timer_on: false,
+            tb_progress_timer_on: false,
+            anchor_fast: false,
             flyout_tracking_mouse: false,
             filter_enabled,
             filter_mode,
@@ -439,6 +445,7 @@ fn main() {
                     .map(|w| (w.tray_hwnd, w.visible_client_x()))
                 {
                     state.flyout_tray = tray;
+                    state.ensure_flyout_cover();
                     let cover = state.track.thumbnail_bytes.clone();
                     let cover_bytes = cover.as_ref().map(|a| a.as_slice());
                     let has_strip = state.is_lyrics_mode();
@@ -485,7 +492,14 @@ fn main() {
             state.render_all();
         }
 
-        if SetTimer(state.host.hwnd, TIMER_ANCHOR, 500, None) == 0 {
+        let initial_anchor_ms = if state.track.is_active {
+            state.anchor_fast = true;
+            ANCHOR_ACTIVE_INTERVAL_MS
+        } else {
+            state.anchor_fast = false;
+            ANCHOR_IDLE_INTERVAL_MS
+        };
+        if SetTimer(state.host.hwnd, TIMER_ANCHOR, initial_anchor_ms, None) == 0 {
             log::warn!(target: "app", "failed to start taskbar anchor timer");
         }
         if !preview_mode {

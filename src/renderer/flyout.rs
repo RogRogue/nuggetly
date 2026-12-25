@@ -1,5 +1,5 @@
 use super::primitives::{
-    draw_icon_button, draw_marquee_line, draw_rounded_cover, draw_simple_text, solid_brush,
+    draw_icon_button, draw_marquee_line, draw_rounded_cover, draw_simple_text,
 };
 use super::{LayeredSurface, MarqueeState, RenderContext, Rgba, SystemColors, UiPalette};
 use crate::state::{format_time_ms, RepeatMode};
@@ -215,15 +215,11 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
         } else {
             Rgba(22.0 / 255.0, 22.0 / 255.0, 22.0 / 255.0, 0.34)
         };
-        if let Ok(bg) = solid_brush(rt, palette.panel_bg(base_bg)) {
-            rt.FillRoundedRectangle(&panel_rect, &bg);
-        }
+        rt.FillRoundedRectangle(&panel_rect, surface.brush(palette.panel_bg(base_bg)));
         if !palette.high_contrast {
             if let Some((ar, ag, ab)) = palette.accent {
                 let tint_a = if p.is_light { 0.10 } else { 0.14 };
-                if let Ok(tb) = solid_brush(rt, Rgba(ar, ag, ab, tint_a)) {
-                    rt.FillRoundedRectangle(&panel_rect, &tb);
-                }
+                rt.FillRoundedRectangle(&panel_rect, surface.brush(Rgba(ar, ag, ab, tint_a)));
             }
         }
         let bd_color = if palette.high_contrast {
@@ -233,9 +229,7 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
         } else {
             Rgba(ink, ink, ink, if p.is_light { 0.14 } else { 0.16 })
         };
-        if let Ok(bd) = solid_brush(rt, bd_color) {
-            rt.DrawRoundedRectangle(&panel_rect, &bd, 1.0, None);
-        }
+        rt.DrawRoundedRectangle(&panel_rect, surface.brush(bd_color), 1.0, None);
         // Inner specular glass hairline for layered Windows 11 depth
         if !palette.high_contrast {
             let inner_rect = D2D1_ROUNDED_RECT {
@@ -253,9 +247,7 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
             } else {
                 Rgba(1.0, 1.0, 1.0, 0.11)
             };
-            if let Ok(ib) = solid_brush(rt, inner_col) {
-                rt.DrawRoundedRectangle(&inner_rect, &ib, 1.0, None);
-            }
+            rt.DrawRoundedRectangle(&inner_rect, surface.brush(inner_col), 1.0, None);
         }
 
         // Large 84x84 cover art with smooth radial ambient glow + grounding shadow
@@ -318,9 +310,7 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
                 radiusY: 8.0,
             };
             let sh_a = if p.is_light { 0.18 } else { 0.34 };
-            if let Ok(sb) = solid_brush(rt, Rgba(0.0, 0.0, 0.0, sh_a)) {
-                rt.FillRoundedRectangle(&shadow_rr, &sb);
-            }
+            rt.FillRoundedRectangle(&shadow_rr, surface.brush(Rgba(0.0, 0.0, 0.0, sh_a)));
         }
         let cover_bg = palette.panel_bg(Rgba(ink, ink, ink, 0.10));
         let cover_border = if palette.high_contrast {
@@ -332,8 +322,7 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
         };
         draw_rounded_cover(
             ctx,
-            rt,
-            surface.cover(),
+            surface,
             cover_rect,
             8.0,
             &ctx.fmt_fl_note,
@@ -351,7 +340,7 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
         p.title_marquee.reset_if_changed(p.title, None);
         needs_anim |= draw_marquee_line(
             ctx,
-            rt,
+            surface,
             p.title,
             "",
             &ctx.fmt_fl_title,
@@ -367,7 +356,7 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
         );
 
         draw_simple_text(
-            rt,
+            surface,
             p.artist,
             &ctx.fmt_fl_artist,
             palette.text(0.72),
@@ -381,7 +370,7 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
 
         if has_album {
             draw_simple_text(
-                rt,
+                surface,
                 p.album,
                 &ctx.fmt_fl_album,
                 palette.text(0.48),
@@ -398,7 +387,7 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
         let elapsed_s = format_time_ms(p.pos_ms);
         let total_s = format_time_ms(p.dur_ms);
         draw_simple_text(
-            rt,
+            surface,
             &elapsed_s,
             &ctx.fmt_fl_time_l,
             palette.text(0.55),
@@ -410,7 +399,7 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
             },
         );
         draw_simple_text(
-            rt,
+            surface,
             &total_s,
             &ctx.fmt_fl_time_r,
             palette.text(0.55),
@@ -444,9 +433,7 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
         } else {
             Rgba(ink, ink, ink, 0.16)
         };
-        if let Ok(tb) = solid_brush(rt, track_col) {
-            rt.FillRoundedRectangle(&track_rrect, &tb);
-        }
+        rt.FillRoundedRectangle(&track_rrect, surface.brush(track_col));
         let progress_ratio = if let Some(r) = p.dragging_progress {
             r.clamp(0.0, 1.0)
         } else if p.dur_ms > 0 {
@@ -478,9 +465,7 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
                 radiusX: bar_h * 0.5,
                 radiusY: bar_h * 0.5,
             };
-            if let Ok(fb) = solid_brush(rt, progress_fill_col) {
-                rt.FillRoundedRectangle(&fill_rrect, &fb);
-            }
+            rt.FillRoundedRectangle(&fill_rrect, surface.brush(progress_fill_col));
         }
         if p.hover_progress || p.dragging_progress.is_some() {
             let cx = hit.left + (hit.right - hit.left) * progress_ratio;
@@ -491,23 +476,19 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
                     radiusY: 9.0,
                 };
                 let (hr, hg, hb) = palette.accent.unwrap_or((ink, ink, ink));
-                if let Ok(hb_brush) = solid_brush(rt, Rgba(hr, hg, hb, 0.26)) {
-                    rt.FillEllipse(&halo, &hb_brush);
-                }
+                rt.FillEllipse(&halo, surface.brush(Rgba(hr, hg, hb, 0.26)));
             }
             let thumb = D2D1_ELLIPSE {
                 point: D2D_POINT_2F { x: cx, y: 118.0 },
                 radiusX: 5.5,
                 radiusY: 5.5,
             };
-            if let Ok(fb) = solid_brush(rt, progress_fill_col) {
-                rt.FillEllipse(&thumb, &fb);
-            }
+            rt.FillEllipse(&thumb, surface.brush(progress_fill_col));
         }
 
         // Transport controls
         draw_icon_button(
-            rt,
+            surface,
             flyout_shuffle_rect(p.width_dip),
             6.0,
             "\u{E8B1}",
@@ -521,7 +502,7 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
             &palette,
         );
         draw_icon_button(
-            rt,
+            surface,
             flyout_prev_rect(p.width_dip),
             6.0,
             "\u{E892}",
@@ -535,7 +516,7 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
             &palette,
         );
         draw_icon_button(
-            rt,
+            surface,
             flyout_play_rect(p.width_dip),
             6.0,
             if p.is_playing { "\u{E769}" } else { "\u{E768}" },
@@ -551,7 +532,7 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
         let pill_t = p.volume_pill_t.clamp(0.0, 1.0);
         if pill_t < 0.25 {
             draw_icon_button(
-                rt,
+                surface,
                 flyout_next_rect(p.width_dip),
                 6.0,
                 "\u{E893}",
@@ -565,7 +546,7 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
                 &palette,
             );
             draw_icon_button(
-                rt,
+                surface,
                 flyout_repeat_rect(p.width_dip),
                 6.0,
                 if p.repeat_mode == RepeatMode::Track {
@@ -634,9 +615,7 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
             } else {
                 Rgba(0.14, 0.14, 0.17, 0.94 * pill_t)
             };
-            if let Ok(pb) = solid_brush(rt, pill_bg) {
-                rt.FillRoundedRectangle(&pill_rr, &pb);
-            }
+            rt.FillRoundedRectangle(&pill_rr, surface.brush(pill_bg));
             let pill_border = if palette.high_contrast {
                 palette.border(1.0)
             } else if p.is_light {
@@ -644,9 +623,7 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
             } else {
                 Rgba(1.0, 1.0, 1.0, 0.12 * pill_t)
             };
-            if let Ok(bd) = solid_brush(rt, pill_border) {
-                rt.DrawRoundedRectangle(&pill_rr, &bd, 1.0, None);
-            }
+            rt.DrawRoundedRectangle(&pill_rr, surface.brush(pill_border), 1.0, None);
 
             if pill_t > 0.45 {
                 let content_alpha = ((pill_t - 0.45) / 0.55).clamp(0.0, 1.0);
@@ -674,9 +651,7 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
                         (if p.is_light { 0.15 } else { 0.18 }) * content_alpha,
                     )
                 };
-                if let Ok(tb) = solid_brush(rt, vol_track_col) {
-                    rt.FillRoundedRectangle(&vol_track, &tb);
-                }
+                rt.FillRoundedRectangle(&vol_track, surface.brush(vol_track_col));
 
                 let vol_fill_w = (vol_hit.right - vol_hit.left) * vol_ratio;
                 let vol_fill_col = if palette.high_contrast {
@@ -697,9 +672,7 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
                         radiusX: vol_bar_h * 0.5,
                         radiusY: vol_bar_h * 0.5,
                     };
-                    if let Ok(fb) = solid_brush(rt, vol_fill_col) {
-                        rt.FillRoundedRectangle(&fill_rr, &fb);
-                    }
+                    rt.FillRoundedRectangle(&fill_rr, surface.brush(vol_fill_col));
                 }
 
                 let cx = vol_hit.left + vol_fill_w;
@@ -710,9 +683,7 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
                         radiusY: 7.5,
                     };
                     let (hr, hg, hb) = palette.accent.unwrap_or((ink, ink, ink));
-                    if let Ok(hb_brush) = solid_brush(rt, Rgba(hr, hg, hb, 0.24 * content_alpha)) {
-                        rt.FillEllipse(&halo, &hb_brush);
-                    }
+                    rt.FillEllipse(&halo, surface.brush(Rgba(hr, hg, hb, 0.24 * content_alpha)));
                 }
                 let thumb_r = if vol_active { 4.5 } else { 3.5 };
                 let thumb = D2D1_ELLIPSE {
@@ -720,9 +691,7 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
                     radiusX: thumb_r,
                     radiusY: thumb_r,
                 };
-                if let Ok(fb) = solid_brush(rt, vol_fill_col) {
-                    rt.FillEllipse(&thumb, &fb);
-                }
+                rt.FillEllipse(&thumb, surface.brush(vol_fill_col));
 
                 let vol_pct_text = format!("{display_vol_pct}%");
                 let text_alpha = (if vol_active {
@@ -733,7 +702,7 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
                     0.72
                 }) * content_alpha;
                 draw_simple_text(
-                    rt,
+                    surface,
                     &vol_pct_text,
                     &ctx.fmt_fl_time_r,
                     palette.text(text_alpha),
@@ -748,7 +717,7 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
         }
 
         draw_icon_button(
-            rt,
+            surface,
             flyout_mute_rect(),
             12.0,
             speaker_glyph,
@@ -779,35 +748,29 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
             } else {
                 Rgba(0.0, 0.0, 0.0, 0.16)
             };
-            if let Ok(b) = solid_brush(rt, palette.panel_bg(card_bg)) {
-                rt.FillRoundedRectangle(&card, &b);
-            }
+            rt.FillRoundedRectangle(&card, surface.brush(palette.panel_bg(card_bg)));
             let card_border = if palette.high_contrast {
                 palette.border(1.0)
             } else {
                 Rgba(ink, ink, ink, 0.07)
             };
-            if let Ok(bd) = solid_brush(rt, card_border) {
-                rt.DrawRoundedRectangle(&card, &bd, 1.0, None);
-            }
+            rt.DrawRoundedRectangle(&card, surface.brush(card_border), 1.0, None);
             if !palette.high_contrast {
                 let top_edge = if p.is_light {
                     Rgba(1.0, 1.0, 1.0, 0.36)
                 } else {
                     Rgba(1.0, 1.0, 1.0, 0.08)
                 };
-                if let Ok(tb) = solid_brush(rt, top_edge) {
-                    rt.DrawLine(
-                        D2D_POINT_2F { x: 18.0, y: 179.0 },
-                        D2D_POINT_2F {
-                            x: p.width_dip - 18.0,
-                            y: 179.0,
-                        },
-                        &tb,
-                        1.0,
-                        None,
-                    );
-                }
+                rt.DrawLine(
+                    D2D_POINT_2F { x: 18.0, y: 179.0 },
+                    D2D_POINT_2F {
+                        x: p.width_dip - 18.0,
+                        y: 179.0,
+                    },
+                    surface.brush(top_edge),
+                    1.0,
+                    None,
+                );
             }
 
             let pill = D2D1_ROUNDED_RECT {
@@ -848,9 +811,7 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
                 };
                 Rgba(ink, ink, ink, alpha)
             };
-            if let Ok(pb) = solid_brush(rt, pill_bg) {
-                rt.FillRoundedRectangle(&pill, &pb);
-            }
+            rt.FillRoundedRectangle(&pill, surface.brush(pill_bg));
 
             let bar = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
@@ -867,9 +828,7 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
             } else {
                 palette.accent(0.90)
             };
-            if let Ok(bb) = solid_brush(rt, bar_col) {
-                rt.FillRoundedRectangle(&bar, &bb);
-            }
+            rt.FillRoundedRectangle(&bar, surface.brush(bar_col));
 
             let (offset_y, alphas) = match p.lyric_transition {
                 Some((t, dir)) => flyout_lyric_transition(t, dir),
@@ -905,20 +864,13 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
                 let is_active = slot == 2;
 
                 if palette.high_contrast {
-                    if (is_active || (is_non_empty && (is_pressed || is_hovered)))
-                        && !(is_active && is_non_empty)
-                    {
-                        // Active row uses the pill drawn above; hovered non-active rows get a highlight fill.
-                    }
                     if !is_active && is_non_empty && (is_pressed || is_hovered) {
                         let row_rr = D2D1_ROUNDED_RECT {
                             rect: flyout_lyric_row_rect(p.width_dip, slot),
                             radiusX: 5.0,
                             radiusY: 5.0,
                         };
-                        if let Ok(rb) = solid_brush(rt, palette.highlight()) {
-                            rt.FillRoundedRectangle(&row_rr, &rb);
-                        }
+                        rt.FillRoundedRectangle(&row_rr, surface.brush(palette.highlight()));
                     }
                 } else if slot != 2 && is_non_empty && (is_pressed || is_hovered) {
                     let row_rr = D2D1_ROUNDED_RECT {
@@ -937,9 +889,7 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
                     } else {
                         0.09
                     };
-                    if let Ok(rb) = solid_brush(rt, Rgba(ink, ink, ink, row_alpha)) {
-                        rt.FillRoundedRectangle(&row_rr, &rb);
-                    }
+                    rt.FillRoundedRectangle(&row_rr, surface.brush(Rgba(ink, ink, ink, row_alpha)));
                 }
 
                 let text_alpha = if slot != 2 && is_non_empty {
@@ -965,7 +915,7 @@ pub fn draw_flyout(ctx: &RenderContext, surface: &LayeredSurface, p: FlyoutDrawP
                 };
 
                 draw_simple_text(
-                    rt,
+                    surface,
                     text,
                     fmts[slot],
                     text_color,

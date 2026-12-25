@@ -414,8 +414,35 @@ impl SessionTracker {
         self.refresh(cmd_tx);
     }
 
+    fn has_spotify_or_cef_session(&self) -> bool {
+        let Ok(sessions) = self.manager.GetSessions() else {
+            return false;
+        };
+        let Ok(count) = sessions.Size() else {
+            return false;
+        };
+        for i in 0..count {
+            if let Ok(s) = sessions.GetAt(i) {
+                if let Ok(aumid) = s.SourceAppUserModelId() {
+                    let lower = aumid.to_string_lossy().trim().to_ascii_lowercase();
+                    if lower.contains("spotify") || lower.starts_with("chromium.") {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     fn refresh(&mut self, cmd_tx: &Sender<SmtcCommand>) {
-        let snap = ProcessSnapshot::capture();
+        let snap = if self.attached_as_spotify_cef || self.has_spotify_or_cef_session() {
+            ProcessSnapshot::capture()
+        } else {
+            ProcessSnapshot {
+                spotify_running: false,
+                chromium_running: false,
+            }
+        };
         self.discover_sessions(snap);
         self.attach_best(cmd_tx, snap);
 
@@ -766,9 +793,14 @@ pub fn start_smtc_service(
                             .map(|id| id.to_string_lossy())
                             .unwrap_or_default();
                         if tracker.last_active && !raw_aumid.is_empty() {
-                            let snap = ProcessSnapshot::capture();
-                            if tracker.is_spotify_ghost_session(&raw_aumid, snap) {
-                                tracker.emit_inactive();
+                            if needs_spotify_liveness_check(
+                                &raw_aumid,
+                                tracker.attached_as_spotify_cef,
+                            ) {
+                                let snap = ProcessSnapshot::capture();
+                                if tracker.is_spotify_ghost_session(&raw_aumid, snap) {
+                                    tracker.emit_inactive();
+                                }
                             }
                         } else if !tracker.last_active {
                             tracker.refresh(&tx_for_callbacks);
@@ -894,16 +926,22 @@ fn effective_playback_state(
     )
 }
 
+pub(crate) fn needs_spotify_liveness_check(
+    raw_aumid: &str,
+    attached_as_spotify_cef: bool,
+) -> bool {
+    let lower = raw_aumid.trim().to_ascii_lowercase();
+    lower == "spotify.exe"
+        || lower.contains("spotifyab.spotifymusic")
+        || (lower.starts_with("chromium.") && attached_as_spotify_cef)
+}
+
 pub(crate) fn is_spotify_ghost(
     raw_aumid: &str,
     attached_as_spotify_cef: bool,
     spotify_running: bool,
 ) -> bool {
-    let lower = raw_aumid.trim().to_ascii_lowercase();
-    let is_spotify = lower == "spotify.exe"
-        || lower.contains("spotifyab.spotifymusic")
-        || (lower.starts_with("chromium.") && attached_as_spotify_cef);
-    is_spotify && !spotify_running
+    needs_spotify_liveness_check(raw_aumid, attached_as_spotify_cef) && !spotify_running
 }
 
 /// Maps CEF-generated `Chromium.<hash>` AUMIDs produced by classic Win32 desktop Spotify

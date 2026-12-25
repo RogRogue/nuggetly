@@ -278,6 +278,11 @@ pub(crate) unsafe extern "system" fn host_wndproc(
                     TIMER_ANIM => {
                         app.render_inner(false);
                     }
+                    TIMER_TB_PROGRESS => {
+                        if !app.anim_timer_on {
+                            app.render_inner(false);
+                        }
+                    }
                     TIMER_LYRICS => {
                         if app.update_active_lyric(true) {
                             app.render_all();
@@ -285,8 +290,11 @@ pub(crate) unsafe extern "system" fn host_wndproc(
                     }
                     TIMER_ANCHOR => {
                         app.refresh_taskbars();
-                        app.update_fullscreen_hiding();
                         app.push_settings_state_if_status_changed();
+                        if !app.track.is_active {
+                            return Some(LRESULT(0));
+                        }
+                        app.update_fullscreen_hiding();
                         let mut hover_changed = false;
                         for widget in app.widgets.iter_mut() {
                             if widget.hidden_for_fullscreen {

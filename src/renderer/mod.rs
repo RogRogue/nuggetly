@@ -17,12 +17,14 @@ pub use taskbar::{draw_taskbar_widget, TaskbarDrawParams, TaskbarMetrics};
 use primitives::{make_text_format, set_ellipsis};
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, SIZE};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Bitmap, ID2D1Factory, ID2D1RenderTarget,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_RENDER_TARGET_PROPERTIES,
-    D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE,
+    D2D1CreateFactory, ID2D1Bitmap, ID2D1BitmapBrush, ID2D1Factory, ID2D1RenderTarget,
+    ID2D1SolidColorBrush, D2D1_BITMAP_BRUSH_PROPERTIES, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+    D2D1_BITMAP_PROPERTIES, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_FEATURE_LEVEL_DEFAULT, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+    D2D1_RENDER_TARGET_USAGE_NONE,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
@@ -69,6 +71,69 @@ pub struct RenderContext {
     pub fmt_fl_lyric_active: IDWriteTextFormat,
     pub fmt_fl_lyric_dim: IDWriteTextFormat,
     pub fmt_fl_lyric_far: IDWriteTextFormat,
+}
+
+pub struct DecodedCover {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+/// Computes a weighted vibrant accent color from premultiplied BGRA32 pixels.
+pub fn extract_accent_from_pbgra(pixels: &[u8]) -> Option<(f32, f32, f32)> {
+    let mut sum_r = 0.0_f64;
+    let mut sum_g = 0.0_f64;
+    let mut sum_b = 0.0_f64;
+    let mut sum_w = 0.0_f64;
+
+    // Sample up to ~1024 pixels evenly so 64x64 and 32x32 give identical quality at low cost.
+    let total_px = pixels.len() / 4;
+    let stride_px = (total_px / 1024).max(1);
+    for idx in (0..total_px).step_by(stride_px) {
+        let base = idx * 4;
+        let b = pixels[base] as f64;
+        let g = pixels[base + 1] as f64;
+        let r = pixels[base + 2] as f64;
+        let a = pixels[base + 3] as f64;
+        if a < 128.0 {
+            continue;
+        }
+        let max_c = r.max(g).max(b);
+        let min_c = r.min(g).min(b);
+        let sat = max_c - min_c;
+        if max_c < 35.0 || min_c > 220.0 || sat < 28.0 {
+            continue;
+        }
+        let w = (sat / 255.0).powi(2) * (max_c / 255.0);
+        sum_r += r * w;
+        sum_g += g * w;
+        sum_b += b * w;
+        sum_w += w;
+    }
+
+    if sum_w < 1.5 {
+        return None;
+    }
+    let mut r = (sum_r / sum_w / 255.0) as f32;
+    let mut g = (sum_g / sum_w / 255.0) as f32;
+    let mut b = (sum_b / sum_w / 255.0) as f32;
+    let max_v = r.max(g).max(b);
+    if max_v > 0.001 && max_v < 0.55 {
+        let k = 0.55 / max_v;
+        r = (r * k).min(0.88);
+        g = (g * k).min(0.88);
+        b = (b * k).min(0.88);
+    } else if max_v > 0.88 {
+        let k = 0.88 / max_v;
+        r *= k;
+        g *= k;
+        b *= k;
+    }
+    Some((
+        r.clamp(0.15, 0.88),
+        g.clamp(0.15, 0.88),
+        b.clamp(0.15, 0.88),
+    ))
 }
 
 impl RenderContext {
@@ -270,12 +335,7 @@ impl RenderContext {
         }
     }
 
-    pub fn decode_cover_bitmap(
-        &self,
-        rt: &ID2D1RenderTarget,
-        bytes: &[u8],
-        target_px: u32,
-    ) -> Option<ID2D1Bitmap> {
+    pub fn decode_cover_pixels(&self, bytes: &[u8], target_px: u32) -> Option<DecodedCover> {
         unsafe {
             let stream = self.wic_factory.CreateStream().ok()?;
             stream.InitializeFromMemory(bytes).ok()?;
@@ -302,91 +362,16 @@ impl RenderContext {
                 )
                 .ok()?;
 
-            rt.CreateBitmapFromWicBitmap(&converter, None).ok()
-        }
-    }
-
-    pub fn extract_accent_color(&self, bytes: &[u8]) -> Option<(f32, f32, f32)> {
-        unsafe {
-            let stream = self.wic_factory.CreateStream().ok()?;
-            stream.InitializeFromMemory(bytes).ok()?;
-            let decoder = self
-                .wic_factory
-                .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)
-                .ok()?;
-            let frame = decoder.GetFrame(0).ok()?;
-
-            const S: u32 = 32;
-            let scaler = self.wic_factory.CreateBitmapScaler().ok()?;
-            scaler
-                .Initialize(&frame, S, S, WICBitmapInterpolationModeFant)
-                .ok()?;
-            let converter = self.wic_factory.CreateFormatConverter().ok()?;
+            let stride = target_px * 4;
+            let mut pixels = vec![0u8; (stride * target_px) as usize];
             converter
-                .Initialize(
-                    &scaler,
-                    &GUID_WICPixelFormat32bppPBGRA,
-                    WICBitmapDitherTypeNone,
-                    None,
-                    0.0,
-                    WICBitmapPaletteTypeCustom,
-                )
+                .CopyPixels(std::ptr::null(), stride, &mut pixels)
                 .ok()?;
-
-            let mut buf = vec![0u8; (S * S * 4) as usize];
-            converter
-                .CopyPixels(std::ptr::null(), S * 4, &mut buf)
-                .ok()?;
-
-            let mut sum_r = 0.0_f64;
-            let mut sum_g = 0.0_f64;
-            let mut sum_b = 0.0_f64;
-            let mut sum_w = 0.0_f64;
-
-            for px in buf.chunks_exact(4) {
-                let b = px[0] as f64;
-                let g = px[1] as f64;
-                let r = px[2] as f64;
-                let a = px[3] as f64;
-                if a < 128.0 {
-                    continue;
-                }
-                let max_c = r.max(g).max(b);
-                let min_c = r.min(g).min(b);
-                let sat = max_c - min_c;
-                if max_c < 35.0 || min_c > 220.0 || sat < 28.0 {
-                    continue;
-                }
-                let w = (sat / 255.0).powi(2) * (max_c / 255.0);
-                sum_r += r * w;
-                sum_g += g * w;
-                sum_b += b * w;
-                sum_w += w;
-            }
-
-            if sum_w < 1.5 {
-                return None;
-            }
-            let mut r = (sum_r / sum_w / 255.0) as f32;
-            let mut g = (sum_g / sum_w / 255.0) as f32;
-            let mut b = (sum_b / sum_w / 255.0) as f32;
-            let max_v = r.max(g).max(b);
-            if max_v > 0.001 && max_v < 0.55 {
-                let k = 0.55 / max_v;
-                r = (r * k).min(0.88);
-                g = (g * k).min(0.88);
-                b = (b * k).min(0.88);
-            } else if max_v > 0.88 {
-                let k = 0.88 / max_v;
-                r *= k;
-                g *= k;
-                b *= k;
-            }
-            Some((
-                r.clamp(0.15, 0.88),
-                g.clamp(0.15, 0.88),
-                b.clamp(0.15, 0.88),
-            ))
+            Some(DecodedCover {
+                width: target_px,
+                height: target_px,
+                pixels,
+            })
         }
     }
 }
@@ -396,14 +381,17 @@ pub struct LayeredSurface {
     pub height: i32,
     wic_bitmap: IWICBitmap,
     pub rt: ID2D1RenderTarget,
+    solid_brush: ID2D1SolidColorBrush,
     hdc_mem: HDC,
     hbmp: HBITMAP,
     dib_bits: *mut u8,
     cover_cache: Option<ID2D1Bitmap>,
+    cover_brush: Option<ID2D1BitmapBrush>,
 }
 
 impl Drop for LayeredSurface {
     fn drop(&mut self) {
+        self.cover_brush = None;
         self.cover_cache = None;
         unsafe {
             if !self.hbmp.is_invalid() {
@@ -449,6 +437,7 @@ impl LayeredSurface {
                 .d2d_factory
                 .CreateWicBitmapRenderTarget(&wic_bitmap, &props)?;
             rt.SetDpi(dpi, dpi);
+            let solid_brush = rt.CreateSolidColorBrush(&Rgba(1.0, 1.0, 1.0, 1.0).to_d2d(), None)?;
 
             let hdc_screen = GetDC(HWND::default());
             let hdc_mem = CreateCompatibleDC(hdc_screen);
@@ -474,20 +463,75 @@ impl LayeredSurface {
                 height: h as i32,
                 wic_bitmap,
                 rt,
+                solid_brush,
                 hdc_mem,
                 hbmp,
                 dib_bits: dib_bits as *mut u8,
                 cover_cache: None,
+                cover_brush: None,
             })
         }
     }
 
-    pub fn set_cover(&mut self, ctx: &RenderContext, bytes: Option<&[u8]>, target_px: u32) {
-        self.cover_cache = bytes.and_then(|b| ctx.decode_cover_bitmap(&self.rt, b, target_px));
+    pub(super) fn brush(&self, c: Rgba) -> &ID2D1SolidColorBrush {
+        unsafe {
+            self.solid_brush.SetColor(&c.to_d2d());
+        }
+        &self.solid_brush
     }
 
-    pub fn cover(&self) -> Option<&ID2D1Bitmap> {
-        self.cover_cache.as_ref()
+    pub fn clear_cover(&mut self) {
+        self.cover_brush = None;
+        self.cover_cache = None;
+    }
+
+    pub fn set_cover_from_decoded(&mut self, decoded: Option<&DecodedCover>) {
+        self.cover_brush = None;
+        self.cover_cache = None;
+        let Some(decoded) = decoded else {
+            return;
+        };
+        let props = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        let size = D2D_SIZE_U {
+            width: decoded.width,
+            height: decoded.height,
+        };
+        let stride = decoded.width * 4;
+        let bmp = unsafe {
+            self.rt
+                .CreateBitmap(size, Some(decoded.pixels.as_ptr() as *const _), stride, &props)
+                .ok()
+        };
+        if let Some(bmp) = bmp {
+            let bb_props = D2D1_BITMAP_BRUSH_PROPERTIES {
+                extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+            };
+            let brush = unsafe {
+                self.rt
+                    .CreateBitmapBrush(&bmp, Some(&bb_props), None)
+                    .ok()
+            };
+            self.cover_cache = Some(bmp);
+            self.cover_brush = brush;
+        }
+    }
+
+    pub fn set_cover(&mut self, ctx: &RenderContext, bytes: Option<&[u8]>, target_px: u32) {
+        let decoded = bytes.and_then(|b| ctx.decode_cover_pixels(b, target_px));
+        self.set_cover_from_decoded(decoded.as_ref());
+    }
+
+    pub(super) fn cover_brush(&self) -> Option<(&ID2D1Bitmap, &ID2D1BitmapBrush)> {
+        Some((self.cover_cache.as_ref()?, self.cover_brush.as_ref()?))
     }
 
     pub fn present(&self, hwnd: HWND, screen_pos: POINT, window_alpha: u8) {
@@ -696,5 +740,20 @@ mod tests {
         assert_eq!(sm_cov.text_left(), 30.0);
         assert_eq!(sm_no.text_left(), 8.0);
         assert_eq!(sm_cov.text_left() - sm_no.text_left(), 22.0);
+    }
+
+    #[test]
+    fn extract_accent_from_pbgra_picks_vibrant_color() {
+        // 32x32 solid vibrant teal (BGRA: B=166, G=184, R=20, A=255)
+        let mut pixels = vec![0u8; 32 * 32 * 4];
+        for px in pixels.chunks_exact_mut(4) {
+            px.copy_from_slice(&[166, 184, 20, 255]);
+        }
+        let accent = extract_accent_from_pbgra(&pixels).expect("vibrant pixels produce accent");
+        assert!(accent.1 > accent.0 && accent.2 > accent.0);
+
+        // Desaturated gray pixels return None.
+        let gray = vec![128u8; 32 * 32 * 4];
+        assert!(extract_accent_from_pbgra(&gray).is_none());
     }
 }

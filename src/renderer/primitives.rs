@@ -1,4 +1,4 @@
-use super::{RenderContext, Rgba, UiPalette};
+use super::{LayeredSurface, RenderContext, Rgba, UiPalette};
 use crate::state::to_wide_null;
 use std::time::Instant;
 use windows::core::{Interface, PCWSTR};
@@ -7,10 +7,8 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_GRADIENT_STOP, D2D_POINT_2F, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1Bitmap, ID2D1BitmapBrush, ID2D1LinearGradientBrush, ID2D1RenderTarget,
-    ID2D1SolidColorBrush, D2D1_BITMAP_BRUSH_PROPERTIES, D2D1_BRUSH_PROPERTIES,
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP,
-    D2D1_GAMMA_2_2, D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS,
+    ID2D1LinearGradientBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NONE,
+    D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS,
     D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
@@ -19,10 +17,23 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
     DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
+
+struct CachedMarqueeLayout {
+    primary: String,
+    secondary: String,
+    fmt_ptr: usize,
+    rt_ptr: usize,
+    line_h_bits: u32,
+    sec_color_bits: [u32; 4],
+    layout: IDWriteTextLayout,
+    text_w: f32,
+}
+
 pub struct MarqueeState {
     pub signature: String,
     pub start: Instant,
     pub timed_duration_ms: Option<i64>,
+    cached_layout: Option<CachedMarqueeLayout>,
 }
 
 impl Default for MarqueeState {
@@ -31,6 +42,7 @@ impl Default for MarqueeState {
             signature: String::new(),
             start: Instant::now(),
             timed_duration_ms: None,
+            cached_layout: None,
         }
     }
 }
@@ -42,14 +54,14 @@ impl MarqueeState {
             self.signature.push_str(sig);
             self.timed_duration_ms = timed_ms;
             self.start = Instant::now();
+            self.cached_layout = None;
         }
     }
 }
 
 pub(super) fn draw_rounded_cover(
     ctx: &RenderContext,
-    rt: &ID2D1RenderTarget,
-    cover: Option<&ID2D1Bitmap>,
+    surface: &LayeredSurface,
     rect: D2D_RECT_F,
     radius: f32,
     fallback_fmt: &IDWriteTextFormat,
@@ -58,13 +70,14 @@ pub(super) fn draw_rounded_cover(
     fallback_color: Rgba,
 ) {
     let _ = ctx;
+    let rt = &surface.rt;
     unsafe {
         let rrect = D2D1_ROUNDED_RECT {
             rect,
             radiusX: radius,
             radiusY: radius,
         };
-        if let Some(bmp) = cover {
+        if let Some((bmp, bbrush)) = surface.cover_brush() {
             let bmp_size = bmp.GetSize();
             let scale_x = (rect.right - rect.left) / bmp_size.width.max(1.0);
             let scale_y = (rect.bottom - rect.top) / bmp_size.height.max(1.0);
@@ -76,36 +89,20 @@ pub(super) fn draw_rounded_cover(
                 M31: rect.left,
                 M32: rect.top,
             };
-            let bb_props = D2D1_BITMAP_BRUSH_PROPERTIES {
-                extendModeX: D2D1_EXTEND_MODE_CLAMP,
-                extendModeY: D2D1_EXTEND_MODE_CLAMP,
-                interpolationMode:
-                    windows::Win32::Graphics::Direct2D::D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-            };
-            let brush_props = D2D1_BRUSH_PROPERTIES {
-                opacity: 1.0,
-                transform,
-            };
-            if let Ok(bbrush) = rt.CreateBitmapBrush(bmp, Some(&bb_props), Some(&brush_props)) {
-                let bbrush_ref: ID2D1BitmapBrush = bbrush;
-                rt.FillRoundedRectangle(&rrect, &bbrush_ref);
-            }
+            bbrush.SetTransform(&transform);
+            rt.FillRoundedRectangle(&rrect, bbrush);
         } else {
-            if let Ok(bg) = solid_brush(rt, bg_color) {
-                rt.FillRoundedRectangle(&rrect, &bg);
-            }
-            draw_simple_text(rt, "\u{E8D6}", fallback_fmt, fallback_color, rect);
+            rt.FillRoundedRectangle(&rrect, surface.brush(bg_color));
+            draw_simple_text(surface, "\u{E8D6}", fallback_fmt, fallback_color, rect);
         }
 
-        if let Ok(bd) = solid_brush(rt, border_color) {
-            rt.DrawRoundedRectangle(&rrect, &bd, 1.0, None);
-        }
+        rt.DrawRoundedRectangle(&rrect, surface.brush(border_color), 1.0, None);
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_icon_button(
-    rt: &ID2D1RenderTarget,
+    surface: &LayeredSurface,
     rect: D2D_RECT_F,
     radius: f32,
     glyph: &str,
@@ -118,6 +115,7 @@ pub(super) fn draw_icon_button(
     ink: f32,
     palette: &UiPalette,
 ) {
+    let rt = &surface.rt;
     unsafe {
         let rrect = D2D1_ROUNDED_RECT {
             rect,
@@ -126,30 +124,26 @@ pub(super) fn draw_icon_button(
         };
         if palette.high_contrast {
             if !enabled {
-                draw_simple_text(rt, glyph, fmt, palette.border(1.0), rect);
+                draw_simple_text(surface, glyph, fmt, palette.border(1.0), rect);
                 return;
             }
             let highlighted = active || pressed || hovered;
             if highlighted {
-                if let Ok(bg) = solid_brush(rt, palette.highlight()) {
-                    rt.FillRoundedRectangle(&rrect, &bg);
-                }
+                rt.FillRoundedRectangle(&rrect, surface.brush(palette.highlight()));
             }
             if primary {
-                if let Ok(bd) = solid_brush(rt, palette.highlight()) {
-                    rt.DrawRoundedRectangle(&rrect, &bd, 1.0, None);
-                }
+                rt.DrawRoundedRectangle(&rrect, surface.brush(palette.highlight()), 1.0, None);
             }
             let glyph_color = if highlighted {
                 palette.highlight_text()
             } else {
                 palette.text(1.0)
             };
-            draw_simple_text(rt, glyph, fmt, glyph_color, rect);
+            draw_simple_text(surface, glyph, fmt, glyph_color, rect);
             return;
         }
         if !enabled {
-            draw_simple_text(rt, glyph, fmt, palette.text(0.28), rect);
+            draw_simple_text(surface, glyph, fmt, palette.text(0.28), rect);
             return;
         }
         if active {
@@ -160,10 +154,8 @@ pub(super) fn draw_icon_button(
             } else {
                 0.18
             };
-            if let Ok(bg) = solid_brush(rt, palette.accent(bg_alpha)) {
-                rt.FillRoundedRectangle(&rrect, &bg);
-            }
-            draw_simple_text(rt, glyph, fmt, palette.accent(1.0), rect);
+            rt.FillRoundedRectangle(&rrect, surface.brush(palette.accent(bg_alpha)));
+            draw_simple_text(surface, glyph, fmt, palette.accent(1.0), rect);
             return;
         }
         let bg_alpha = if primary {
@@ -183,24 +175,20 @@ pub(super) fn draw_icon_button(
         };
 
         if bg_alpha > 0.001 {
-            if let Ok(bg) = solid_brush(rt, Rgba(ink, ink, ink, bg_alpha)) {
-                rt.FillRoundedRectangle(&rrect, &bg);
-            }
+            rt.FillRoundedRectangle(&rrect, surface.brush(Rgba(ink, ink, ink, bg_alpha)));
         }
         if primary {
-            if let Ok(bd) = solid_brush(rt, Rgba(ink, ink, ink, 0.10)) {
-                rt.DrawRoundedRectangle(&rrect, &bd, 1.0, None);
-            }
+            rt.DrawRoundedRectangle(&rrect, surface.brush(Rgba(ink, ink, ink, 0.10)), 1.0, None);
         }
 
-        draw_simple_text(rt, glyph, fmt, Rgba(ink, ink, ink, 0.95), rect);
+        draw_simple_text(surface, glyph, fmt, Rgba(ink, ink, ink, 0.95), rect);
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_marquee_line(
     ctx: &RenderContext,
-    rt: &ID2D1RenderTarget,
+    surface: &LayeredSurface,
     primary: &str,
     secondary: &str,
     fmt: &IDWriteTextFormat,
@@ -210,7 +198,7 @@ pub(super) fn draw_marquee_line(
     y: f32,
     viewport_w: f32,
     line_h: f32,
-    state: &MarqueeState,
+    state: &mut MarqueeState,
     _alpha_hint: f32,
     reduced_motion: bool,
 ) -> bool {
@@ -218,43 +206,86 @@ pub(super) fn draw_marquee_line(
         return false;
     }
 
-    let combined = if secondary.is_empty() {
-        primary.to_string()
+    let rt = &surface.rt;
+    let fmt_ptr = fmt.as_raw() as usize;
+    let rt_ptr = rt.as_raw() as usize;
+    let line_h_bits = line_h.to_bits();
+    let sec_color_bits = if secondary.is_empty() {
+        [0; 4]
     } else {
-        format!("{primary}{secondary}")
+        [
+            secondary_color.0.to_bits(),
+            secondary_color.1.to_bits(),
+            secondary_color.2.to_bits(),
+            secondary_color.3.to_bits(),
+        ]
     };
-    let wide: Vec<u16> = combined.encode_utf16().collect();
-    let primary_u16_len = primary.encode_utf16().count() as u32;
-    let secondary_u16_len = secondary.encode_utf16().count() as u32;
+
+    let cache_hit = state.cached_layout.as_ref().is_some_and(|c| {
+        c.primary == primary
+            && c.secondary == secondary
+            && c.fmt_ptr == fmt_ptr
+            && c.rt_ptr == rt_ptr
+            && c.line_h_bits == line_h_bits
+            && c.sec_color_bits == sec_color_bits
+    });
+
+    if !cache_hit {
+        let combined = if secondary.is_empty() {
+            primary.to_string()
+        } else {
+            format!("{primary}{secondary}")
+        };
+        let wide: Vec<u16> = combined.encode_utf16().collect();
+        let primary_u16_len = primary.encode_utf16().count() as u32;
+        let secondary_u16_len = secondary.encode_utf16().count() as u32;
+
+        unsafe {
+            let Ok(layout): windows::core::Result<IDWriteTextLayout> =
+                ctx.dwrite_factory
+                    .CreateTextLayout(&wide, fmt, 4096.0, line_h)
+            else {
+                return false;
+            };
+            let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            if secondary_u16_len > 0 {
+                let sec_range = DWRITE_TEXT_RANGE {
+                    startPosition: primary_u16_len,
+                    length: secondary_u16_len,
+                };
+                let _ = layout.SetFontWeight(DWRITE_FONT_WEIGHT_NORMAL, sec_range);
+                // Keep a dedicated brush on the layout so mutating `surface.solid_brush`
+                // never clobbers the secondary run's drawing effect.
+                if let Ok(sec_brush) = rt.CreateSolidColorBrush(&secondary_color.to_d2d(), None) {
+                    let _ = layout.SetDrawingEffect(&sec_brush, sec_range);
+                }
+            }
+            let mut metrics = std::mem::zeroed();
+            if layout.GetMetrics(&mut metrics).is_err() {
+                return false;
+            }
+            let text_w = metrics.widthIncludingTrailingWhitespace.ceil();
+            state.cached_layout = Some(CachedMarqueeLayout {
+                primary: primary.to_string(),
+                secondary: secondary.to_string(),
+                fmt_ptr,
+                rt_ptr,
+                line_h_bits,
+                sec_color_bits,
+                layout,
+                text_w,
+            });
+        }
+    }
+
+    let Some(cached) = state.cached_layout.as_ref() else {
+        return false;
+    };
+    let layout = &cached.layout;
+    let text_w = cached.text_w;
 
     unsafe {
-        let Ok(layout): windows::core::Result<IDWriteTextLayout> = ctx
-            .dwrite_factory
-            .CreateTextLayout(&wide, fmt, 4096.0, line_h)
-        else {
-            return false;
-        };
-        let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-
-        let Ok(prim_brush) = solid_brush(rt, primary_color) else {
-            return false;
-        };
-        if secondary_u16_len > 0 {
-            let sec_range = DWRITE_TEXT_RANGE {
-                startPosition: primary_u16_len,
-                length: secondary_u16_len,
-            };
-            let _ = layout.SetFontWeight(DWRITE_FONT_WEIGHT_NORMAL, sec_range);
-            if let Ok(sec_brush) = solid_brush(rt, secondary_color) {
-                let _ = layout.SetDrawingEffect(&sec_brush, sec_range);
-            }
-        }
-
-        let mut metrics = std::mem::zeroed();
-        if layout.GetMetrics(&mut metrics).is_err() {
-            return false;
-        }
-        let text_w = metrics.widthIncludingTrailingWhitespace.ceil();
+        let prim_brush = surface.brush(primary_color);
 
         let clip_rect = D2D_RECT_F {
             left: x,
@@ -270,8 +301,8 @@ pub(super) fn draw_marquee_line(
             );
             rt.DrawTextLayout(
                 D2D_POINT_2F { x, y },
-                &layout,
-                &prim_brush,
+                layout,
+                prim_brush,
                 D2D1_DRAW_TEXT_OPTIONS_NONE,
             );
             rt.PopAxisAlignedClip();
@@ -386,8 +417,8 @@ pub(super) fn draw_marquee_line(
         rt.PushLayer(&layer_params, None);
         rt.DrawTextLayout(
             D2D_POINT_2F { x: x + offset_x, y },
-            &layout,
-            &prim_brush,
+            layout,
+            prim_brush,
             D2D1_DRAW_TEXT_OPTIONS_NONE,
         );
         if state.timed_duration_ms.is_none() {
@@ -396,8 +427,8 @@ pub(super) fn draw_marquee_line(
                     x: x + offset_x + text_w + 36.0,
                     y,
                 },
-                &layout,
-                &prim_brush,
+                layout,
+                prim_brush,
                 D2D1_DRAW_TEXT_OPTIONS_NONE,
             );
         }
@@ -413,7 +444,7 @@ pub(super) fn draw_marquee_line(
 }
 
 pub(crate) fn draw_simple_text(
-    rt: &ID2D1RenderTarget,
+    surface: &LayeredSurface,
     text: &str,
     fmt: &IDWriteTextFormat,
     color: Rgba,
@@ -424,24 +455,15 @@ pub(crate) fn draw_simple_text(
     }
     let wide: Vec<u16> = text.encode_utf16().collect();
     unsafe {
-        if let Ok(brush) = solid_brush(rt, color) {
-            rt.DrawText(
-                &wide,
-                fmt,
-                &rect,
-                &brush,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                DWRITE_MEASURING_MODE_NATURAL,
-            );
-        }
+        surface.rt.DrawText(
+            &wide,
+            fmt,
+            &rect,
+            surface.brush(color),
+            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+            DWRITE_MEASURING_MODE_NATURAL,
+        );
     }
-}
-
-pub(crate) fn solid_brush(
-    rt: &ID2D1RenderTarget,
-    c: Rgba,
-) -> windows::core::Result<ID2D1SolidColorBrush> {
-    unsafe { rt.CreateSolidColorBrush(&c.to_d2d(), None) }
 }
 
 pub(super) fn make_text_format(

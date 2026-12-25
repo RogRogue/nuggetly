@@ -1,4 +1,4 @@
-use crate::http::{self, HttpError};
+use crate::http::{self, HttpClient, HttpError};
 use crate::state::{AppEvent, LyricLine, SyncedLyrics, WM_APP_LYRICS_UPDATED};
 use serde::Deserialize;
 use std::collections::HashSet;
@@ -103,6 +103,7 @@ pub fn start_lyrics_service(notify_hwnd: HWND, event_tx: Sender<AppEvent>) -> Ly
             let cache_dir = std::env::var_os("LOCALAPPDATA")
                 .map(|p| PathBuf::from(p).join("Nuggety").join("lyrics-cache"));
             let mut not_found = HashSet::<String>::new();
+            let mut http_client: Option<HttpClient> = None;
 
             while let Ok(req) = rx.recv() {
                 if req.generation != gen_worker.load(Ordering::SeqCst) {
@@ -134,14 +135,25 @@ pub fn start_lyrics_service(notify_hwnd: HWND, event_tx: Sender<AppEvent>) -> Ly
                     }
                 }
 
+                if http_client.is_none() {
+                    http_client = HttpClient::new([3_000, 3_000, 5_000, 8_000]).ok();
+                }
+
                 let outcome = fetch_with_fallback(
                     req.generation,
                     || gen_worker.load(Ordering::SeqCst),
                     |host, search| {
                         if search {
-                            fetch_search_fallback(host, &req.title, &req.artist, req.duration_ms)
+                            fetch_search_fallback(
+                                http_client.as_ref(),
+                                host,
+                                &req.title,
+                                &req.artist,
+                                req.duration_ms,
+                            )
                         } else {
                             fetch_exact(
+                                http_client.as_ref(),
                                 host,
                                 &req.title,
                                 &req.artist,
@@ -277,6 +289,7 @@ fn combine_outcomes(first: FetchOutcome, second: FetchOutcome) -> FetchOutcome {
 }
 
 fn fetch_exact(
+    client: Option<&HttpClient>,
     host: &str,
     title: &str,
     artist: &str,
@@ -296,7 +309,7 @@ fn fetch_exact(
         path.push_str(&format!("&duration={secs}"));
     }
 
-    let body = match winhttp_get_https(host, &path) {
+    let body = match winhttp_get_https(client, host, &path) {
         FetchOutcome::Found(b) => b,
         other => return other,
     };
@@ -310,6 +323,7 @@ fn fetch_exact(
 }
 
 fn fetch_search_fallback(
+    client: Option<&HttpClient>,
     host: &str,
     title: &str,
     artist: &str,
@@ -323,7 +337,7 @@ fn fetch_search_fallback(
         url_encode(&primary)
     );
 
-    let body = match winhttp_get_https(host, &path) {
+    let body = match winhttp_get_https(client, host, &path) {
         FetchOutcome::Found(b) => b,
         other => return other,
     };
@@ -356,8 +370,12 @@ fn fetch_search_fallback(
     }
 }
 
-fn winhttp_get_https(host: &str, path: &str) -> FetchOutcome {
-    let response = match http::get(host, 443, path, [3_000, 3_000, 5_000, 8_000], None) {
+fn winhttp_get_https(client: Option<&HttpClient>, host: &str, path: &str) -> FetchOutcome {
+    let response = match client {
+        Some(c) => c.get(host, 443, path, None),
+        None => http::get(host, 443, path, [3_000, 3_000, 5_000, 8_000], None),
+    };
+    let response = match response {
         Ok(response) => response,
         Err(_) => {
             log::debug!(target: "lyrics", "WinHTTP request failed for {host}");

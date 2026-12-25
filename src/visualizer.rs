@@ -512,6 +512,7 @@ unsafe fn device_id(device: &IMMDevice) -> String {
 /// only on the default device produces silent bars. Combining all active
 /// endpoints guarantees the audio being heard is represented.
 struct CaptureSet {
+    enumerator: Option<IMMDeviceEnumerator>,
     endpoints: Vec<LoopbackCapture>,
     next_refresh: Instant,
 }
@@ -519,6 +520,7 @@ struct CaptureSet {
 impl CaptureSet {
     fn new() -> Self {
         Self {
+            enumerator: None,
             endpoints: Vec::new(),
             next_refresh: Instant::now(),
         }
@@ -540,11 +542,15 @@ impl CaptureSet {
     fn refresh(&mut self) {
         let mut active: Vec<(String, IMMDevice)> = Vec::new();
         unsafe {
-            if let Ok(enumerator) = CoCreateInstance::<_, IMMDeviceEnumerator>(
-                &MMDeviceEnumerator,
-                None,
-                CLSCTX_ALL,
-            ) {
+            if self.enumerator.is_none() {
+                self.enumerator = CoCreateInstance::<_, IMMDeviceEnumerator>(
+                    &MMDeviceEnumerator,
+                    None,
+                    CLSCTX_ALL,
+                )
+                .ok();
+            }
+            if let Some(ref enumerator) = self.enumerator {
                 if let Ok(collection) = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) {
                     if let Ok(count) = collection.GetCount() {
                         for i in 0..count {
@@ -556,6 +562,8 @@ impl CaptureSet {
                             }
                         }
                     }
+                } else {
+                    self.enumerator = None;
                 }
             }
         }
@@ -574,7 +582,7 @@ impl CaptureSet {
         let interval = if self.endpoints.is_empty() {
             Duration::from_millis(500)
         } else {
-            Duration::from_millis(2000)
+            Duration::from_millis(5000)
         };
         self.next_refresh = Instant::now() + interval;
     }
@@ -583,6 +591,7 @@ impl CaptureSet {
         let mut total_frames = 0usize;
         let mut combined = [0.0f32; BAR_COUNT];
         let mut i = 0usize;
+        let mut had_error = false;
         while i < self.endpoints.len() {
             match self.endpoints[i].capture_levels() {
                 Ok(frames) => {
@@ -597,8 +606,13 @@ impl CaptureSet {
                 }
                 Err(()) => {
                     self.endpoints.remove(i);
+                    had_error = true;
                 }
             }
+        }
+        if had_error {
+            // Re-enumerate immediately on next frame when an endpoint disappears or invalidates.
+            self.next_refresh = Instant::now();
         }
         (total_frames, combined)
     }

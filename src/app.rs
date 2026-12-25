@@ -4,7 +4,7 @@ use crate::fullscreen::{detect_fullscreen_monitor, monitor_rect_for_hwnd, rects_
 use crate::i18n;
 use crate::logging;
 use crate::lyrics::LyricsHandle;
-use crate::renderer::RenderContext;
+use crate::renderer::{extract_accent_from_pbgra, RenderContext};
 use crate::settings::{
     self, AccentSource, AppLanguage, AppearanceSettings, CompactTaskbarMode, FilterMode,
     TaskbarTarget, WidgetPosition,
@@ -28,7 +28,10 @@ use crate::tray::{
 use crate::updater::{UpdateStatus, UpdaterHandle};
 use crate::visualizer::{self, VisualizerHandle};
 use crate::wndprocs::widget_wndproc;
-use crate::{LYRIC_LEAD_MS, TIMER_ANIM, TIMER_LYRICS, TIMER_PROGRESS};
+use crate::{
+    ANCHOR_ACTIVE_INTERVAL_MS, ANCHOR_IDLE_INTERVAL_MS, LYRIC_LEAD_MS, TIMER_ANCHOR, TIMER_ANIM,
+    TIMER_LYRICS, TIMER_PROGRESS, TIMER_TB_PROGRESS,
+};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::Instant;
@@ -67,6 +70,7 @@ pub(crate) struct AppState {
 
     pub(crate) track: TrackInfo,
     pub(crate) last_thumb_ptr: usize,
+    pub(crate) last_flyout_thumb_ptr: usize,
     pub(crate) last_lyrics_key: String,
     pub(crate) lyrics: Option<Arc<SyncedLyrics>>,
     pub(crate) lyrics_enabled: bool,
@@ -80,6 +84,8 @@ pub(crate) struct AppState {
     pub(crate) anim_timer_on: bool,
     pub(crate) lyrics_timer_on: bool,
     pub(crate) progress_timer_on: bool,
+    pub(crate) tb_progress_timer_on: bool,
+    pub(crate) anchor_fast: bool,
     pub(crate) flyout_tracking_mouse: bool,
     pub(crate) filter_enabled: bool,
     pub(crate) filter_mode: FilterMode,
@@ -172,6 +178,67 @@ impl AppState {
         }
     }
 
+    pub(crate) fn set_tb_progress_timer(&mut self, enable: bool) {
+        if enable == self.tb_progress_timer_on {
+            return;
+        }
+        self.tb_progress_timer_on = enable;
+        unsafe {
+            if enable {
+                if SetTimer(self.host.hwnd, TIMER_TB_PROGRESS, 500, None) == 0 {
+                    log::warn!(target: "app", "failed to start taskbar progress timer");
+                }
+            } else if KillTimer(self.host.hwnd, TIMER_TB_PROGRESS).is_err() {
+                log::debug!(target: "app", "failed to stop taskbar progress timer");
+            }
+        }
+    }
+
+    pub(crate) fn sync_tb_progress_timer(&mut self) {
+        let enable = self.appearance.show_progress_bar
+            && self.track.is_active
+            && self.track.is_playing
+            && self.track.duration_ms > 0
+            && self
+                .widgets
+                .iter()
+                .any(|w| w.visible && !w.hidden_for_fullscreen);
+        self.set_tb_progress_timer(enable);
+    }
+
+    pub(crate) fn sync_anchor_timer(&mut self) {
+        let want_fast = self.track.is_active;
+        if want_fast == self.anchor_fast {
+            return;
+        }
+        self.anchor_fast = want_fast;
+        let interval = if want_fast {
+            ANCHOR_ACTIVE_INTERVAL_MS
+        } else {
+            ANCHOR_IDLE_INTERVAL_MS
+        };
+        unsafe {
+            if SetTimer(self.host.hwnd, TIMER_ANCHOR, interval, None) == 0 {
+                log::warn!(target: "app", "failed to update taskbar anchor timer interval");
+            }
+        }
+    }
+
+    pub(crate) fn ensure_flyout_cover(&mut self) {
+        let ptr = self
+            .track
+            .thumbnail_bytes
+            .as_ref()
+            .map(|a| Arc::as_ptr(a) as usize)
+            .unwrap_or(0);
+        if ptr == self.last_flyout_thumb_ptr {
+            return;
+        }
+        self.last_flyout_thumb_ptr = ptr;
+        let bytes = self.track.thumbnail_bytes.as_ref().map(|a| a.as_slice());
+        self.flyout.surface.set_cover(&self.ctx, bytes, 192);
+    }
+
     pub(crate) fn apply_cover_if_changed(&mut self) {
         let ptr = self
             .track
@@ -181,12 +248,23 @@ impl AppState {
             .unwrap_or(0);
         if ptr != self.last_thumb_ptr {
             self.last_thumb_ptr = ptr;
-            let bytes = self.track.thumbnail_bytes.as_ref().map(|a| a.as_slice());
+            let decoded = self
+                .track
+                .thumbnail_bytes
+                .as_ref()
+                .and_then(|a| self.ctx.decode_cover_pixels(a.as_slice(), 64));
             for widget in self.widgets.iter_mut() {
-                widget.surface.set_cover(&self.ctx, bytes, 64);
+                widget.surface.set_cover_from_decoded(decoded.as_ref());
             }
-            self.flyout.surface.set_cover(&self.ctx, bytes, 192);
-            self.cover_accent_rgb = bytes.and_then(|b| self.ctx.extract_accent_color(b));
+            if self.flyout.visible {
+                self.ensure_flyout_cover();
+            } else if ptr == 0 {
+                self.flyout.surface.clear_cover();
+                self.last_flyout_thumb_ptr = 0;
+            }
+            self.cover_accent_rgb = decoded
+                .as_ref()
+                .and_then(|d| extract_accent_from_pbgra(&d.pixels));
             self.recompute_accent();
         }
     }
@@ -603,6 +681,8 @@ impl AppState {
             );
         }
         self.set_anim_timer(need_anim);
+        self.sync_tb_progress_timer();
+        self.sync_anchor_timer();
     }
 
     pub(crate) fn active_filter_apps(&self) -> &[String] {
@@ -1269,6 +1349,7 @@ impl AppState {
             let tray = widget.tray_hwnd;
             let anchor_x = widget.visible_client_x();
             self.flyout_tray = tray;
+            self.ensure_flyout_cover();
             let cover = self.track.thumbnail_bytes.clone();
             let cover_bytes = cover.as_ref().map(|a| a.as_slice());
             let has_strip = self.is_lyrics_mode();

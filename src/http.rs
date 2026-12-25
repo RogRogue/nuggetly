@@ -1,5 +1,6 @@
 use crate::state::to_wide_null;
 use std::ffi::c_void;
+use std::sync::Arc;
 use windows::core::PCWSTR;
 use windows::Win32::Networking::WinHttp::{
     WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
@@ -17,6 +18,10 @@ pub enum HttpError {
 
 struct Handle(*mut c_void);
 
+// WinHTTP session handles are thread-safe and designed to be shared across requests.
+unsafe impl Send for Handle {}
+unsafe impl Sync for Handle {}
+
 impl Drop for Handle {
     fn drop(&mut self) {
         if !self.0.is_null() {
@@ -27,10 +32,94 @@ impl Drop for Handle {
     }
 }
 
+pub struct HttpClient {
+    session: Arc<Handle>,
+}
+
+impl HttpClient {
+    pub fn new(timeouts_ms: [i32; 4]) -> Result<Self, HttpError> {
+        unsafe {
+            let agent = to_wide_null(concat!("Nuggety/", env!("CARGO_PKG_VERSION")));
+            let session = Handle(WinHttpOpen(
+                PCWSTR(agent.as_ptr()),
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                0,
+            ));
+            if session.0.is_null() {
+                return Err(HttpError::Network);
+            }
+            let _ = WinHttpSetTimeouts(
+                session.0,
+                timeouts_ms[0],
+                timeouts_ms[1],
+                timeouts_ms[2],
+                timeouts_ms[3],
+            );
+            Ok(Self {
+                session: Arc::new(session),
+            })
+        }
+    }
+
+    pub fn get(
+        &self,
+        host: &str,
+        port: u16,
+        path: &str,
+        headers: Option<&str>,
+    ) -> Result<Response, HttpError> {
+        unsafe {
+            let host_w = to_wide_null(host);
+            let connection = Handle(WinHttpConnect(
+                self.session.0,
+                PCWSTR(host_w.as_ptr()),
+                port,
+                0,
+            ));
+            if connection.0.is_null() {
+                return Err(HttpError::Network);
+            }
+            let verb = to_wide_null("GET");
+            let path_w = to_wide_null(path);
+            let request = Handle(WinHttpOpenRequest(
+                connection.0,
+                PCWSTR(verb.as_ptr()),
+                PCWSTR(path_w.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                std::ptr::null(),
+                WINHTTP_FLAG_SECURE,
+            ));
+            if request.0.is_null() {
+                return Err(HttpError::Network);
+            }
+            if let Some(headers) = headers {
+                let headers_w = to_wide_null(headers);
+                WinHttpAddRequestHeaders(
+                    request.0,
+                    &headers_w[..headers_w.len() - 1],
+                    WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE,
+                )
+                .map_err(|_| HttpError::Network)?;
+            }
+            WinHttpSendRequest(request.0, None, None, 0, 0, 0)
+                .and_then(|_| WinHttpReceiveResponse(request.0, std::ptr::null_mut()))
+                .map_err(|_| HttpError::Network)?;
+            Ok(Response {
+                request,
+                _connection: connection,
+                _session: self.session.clone(),
+            })
+        }
+    }
+}
+
 pub struct Response {
     request: Handle,
     _connection: Handle,
-    _session: Handle,
+    _session: Arc<Handle>,
 }
 
 impl Response {
@@ -117,61 +206,5 @@ pub fn get(
     timeouts_ms: [i32; 4],
     headers: Option<&str>,
 ) -> Result<Response, HttpError> {
-    unsafe {
-        let agent = to_wide_null(concat!("Nuggety/", env!("CARGO_PKG_VERSION")));
-        let session = Handle(WinHttpOpen(
-            PCWSTR(agent.as_ptr()),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            0,
-        ));
-        if session.0.is_null() {
-            return Err(HttpError::Network);
-        }
-        let _ = WinHttpSetTimeouts(
-            session.0,
-            timeouts_ms[0],
-            timeouts_ms[1],
-            timeouts_ms[2],
-            timeouts_ms[3],
-        );
-
-        let host_w = to_wide_null(host);
-        let connection = Handle(WinHttpConnect(session.0, PCWSTR(host_w.as_ptr()), port, 0));
-        if connection.0.is_null() {
-            return Err(HttpError::Network);
-        }
-        let verb = to_wide_null("GET");
-        let path_w = to_wide_null(path);
-        let request = Handle(WinHttpOpenRequest(
-            connection.0,
-            PCWSTR(verb.as_ptr()),
-            PCWSTR(path_w.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            std::ptr::null(),
-            WINHTTP_FLAG_SECURE,
-        ));
-        if request.0.is_null() {
-            return Err(HttpError::Network);
-        }
-        if let Some(headers) = headers {
-            let headers_w = to_wide_null(headers);
-            WinHttpAddRequestHeaders(
-                request.0,
-                &headers_w[..headers_w.len() - 1],
-                WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE,
-            )
-            .map_err(|_| HttpError::Network)?;
-        }
-        WinHttpSendRequest(request.0, None, None, 0, 0, 0)
-            .and_then(|_| WinHttpReceiveResponse(request.0, std::ptr::null_mut()))
-            .map_err(|_| HttpError::Network)?;
-        Ok(Response {
-            request,
-            _connection: connection,
-            _session: session,
-        })
-    }
+    HttpClient::new(timeouts_ms)?.get(host, port, path, headers)
 }

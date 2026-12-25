@@ -1,13 +1,12 @@
 use super::primitives::{
-    draw_icon_button, draw_marquee_line, draw_rounded_cover, draw_simple_text, solid_brush,
+    draw_icon_button, draw_marquee_line, draw_rounded_cover, draw_simple_text,
 };
 use super::{LayeredSurface, MarqueeState, RenderContext, Rgba, SystemColors, UiPalette};
 use windows::core::Interface;
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1Geometry, ID2D1RenderTarget, D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS,
-    D2D1_ROUNDED_RECT,
+    ID2D1Geometry, D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS, D2D1_ROUNDED_RECT,
 };
 /// Layout metrics for the taskbar widget in standard and small-taskbar compact modes.
 #[derive(Clone, Copy, Debug)]
@@ -323,17 +322,13 @@ pub fn draw_taskbar_widget(
             radiusY: capsule_radius,
         };
         if palette.high_contrast {
-            if let Ok(b) = solid_brush(rt, palette.opaque_bg()) {
-                rt.FillRoundedRectangle(&rrect, &b);
-            }
+            rt.FillRoundedRectangle(&rrect, surface.brush(palette.opaque_bg()));
             let border = if p.hover_alpha > 0.5 {
                 palette.highlight()
             } else {
                 palette.border(1.0)
             };
-            if let Ok(b) = solid_brush(rt, border) {
-                rt.DrawRoundedRectangle(&rrect, &b, 1.0, None);
-            }
+            rt.DrawRoundedRectangle(&rrect, surface.brush(border), 1.0, None);
         } else {
             let rest_o = (p.background_opacity.min(100) as f32) / 100.0;
             if rest_o > 0.005 {
@@ -342,39 +337,33 @@ pub fn draw_taskbar_widget(
                 } else {
                     Rgba(1.0, 1.0, 1.0, 0.22 * rest_o)
                 };
-                if let Ok(b) = solid_brush(rt, rest_bg) {
-                    rt.FillRoundedRectangle(&rrect, &b);
-                }
+                rt.FillRoundedRectangle(&rrect, surface.brush(rest_bg));
                 // Subtle glass hairline border for resting capsule depth
                 let rest_bd = if p.is_light {
                     Rgba(0.08, 0.08, 0.08, 0.10 * rest_o)
                 } else {
                     Rgba(1.0, 1.0, 1.0, 0.14 * rest_o)
                 };
-                if let Ok(b) = solid_brush(rt, rest_bd) {
-                    rt.DrawRoundedRectangle(&rrect, &b, 1.0, None);
-                }
+                rt.DrawRoundedRectangle(&rrect, surface.brush(rest_bd), 1.0, None);
                 // Crisp 1px top specular highlight
                 let glint = if p.is_light {
                     Rgba(1.0, 1.0, 1.0, 0.52 * rest_o)
                 } else {
                     Rgba(1.0, 1.0, 1.0, 0.22 * rest_o)
                 };
-                if let Ok(b) = solid_brush(rt, glint) {
-                    rt.DrawLine(
-                        D2D_POINT_2F {
-                            x: capsule_radius,
-                            y: 1.2,
-                        },
-                        D2D_POINT_2F {
-                            x: (p.width_dip - capsule_radius).max(capsule_radius),
-                            y: 1.2,
-                        },
-                        &b,
-                        1.0,
-                        None,
-                    );
-                }
+                rt.DrawLine(
+                    D2D_POINT_2F {
+                        x: capsule_radius,
+                        y: 1.2,
+                    },
+                    D2D_POINT_2F {
+                        x: (p.width_dip - capsule_radius).max(capsule_radius),
+                        y: 1.2,
+                    },
+                    surface.brush(glint),
+                    1.0,
+                    None,
+                );
             }
             if p.hover_alpha > 0.005 {
                 let bg_alpha = if p.is_light { 0.06 } else { 0.08 } * p.hover_alpha;
@@ -388,33 +377,27 @@ pub fn draw_taskbar_widget(
                         if p.is_light { 0.12 } else { 0.10 } * p.hover_alpha,
                     )
                 };
-                if let Ok(b) = solid_brush(rt, Rgba(ink, ink, ink, bg_alpha)) {
-                    rt.FillRoundedRectangle(&rrect, &b);
-                }
-                if let Ok(b) = solid_brush(rt, bd_color) {
-                    rt.DrawRoundedRectangle(&rrect, &b, 1.0, None);
-                }
+                rt.FillRoundedRectangle(&rrect, surface.brush(Rgba(ink, ink, ink, bg_alpha)));
+                rt.DrawRoundedRectangle(&rrect, surface.brush(bd_color), 1.0, None);
                 // Subtle top edge highlight on hover
                 let hover_glint = if p.is_light {
                     Rgba(1.0, 1.0, 1.0, 0.45 * p.hover_alpha)
                 } else {
                     Rgba(1.0, 1.0, 1.0, 0.16 * p.hover_alpha)
                 };
-                if let Ok(b) = solid_brush(rt, hover_glint) {
-                    rt.DrawLine(
-                        D2D_POINT_2F {
-                            x: capsule_radius,
-                            y: 1.2,
-                        },
-                        D2D_POINT_2F {
-                            x: (p.width_dip - capsule_radius).max(capsule_radius),
-                            y: 1.2,
-                        },
-                        &b,
-                        1.0,
-                        None,
-                    );
-                }
+                rt.DrawLine(
+                    D2D_POINT_2F {
+                        x: capsule_radius,
+                        y: 1.2,
+                    },
+                    D2D_POINT_2F {
+                        x: (p.width_dip - capsule_radius).max(capsule_radius),
+                        y: 1.2,
+                    },
+                    surface.brush(hover_glint),
+                    1.0,
+                    None,
+                );
             }
         }
 
@@ -435,9 +418,7 @@ pub fn draw_taskbar_widget(
                     radiusY: rad,
                 };
                 let sh_a = if p.is_light { 0.16 } else { 0.30 };
-                if let Ok(sb) = solid_brush(rt, Rgba(0.0, 0.0, 0.0, sh_a)) {
-                    rt.FillRoundedRectangle(&sh_rr, &sb);
-                }
+                rt.FillRoundedRectangle(&sh_rr, surface.brush(Rgba(0.0, 0.0, 0.0, sh_a)));
             }
             let cover_bg = palette.panel_bg(Rgba(ink, ink, ink, 0.08));
             let cover_border = if palette.high_contrast {
@@ -449,8 +430,7 @@ pub fn draw_taskbar_widget(
             };
             draw_rounded_cover(
                 ctx,
-                rt,
-                surface.cover(),
+                surface,
                 cr,
                 rad,
                 note_fmt,
@@ -480,7 +460,7 @@ pub fn draw_taskbar_widget(
             let top_y = m.title_y();
             let top_anim = draw_marquee_line(
                 ctx,
-                rt,
+                surface,
                 p.title,
                 &secondary,
                 title_fmt,
@@ -513,7 +493,7 @@ pub fn draw_taskbar_widget(
                 Rgba(ink, ink, ink, 0.90 * v_alpha)
             };
             draw_simple_text(
-                rt,
+                surface,
                 glyph,
                 icon_fmt,
                 glyph_color,
@@ -531,7 +511,7 @@ pub fn draw_taskbar_widget(
                 Rgba(ink, ink, ink, 0.85 * v_alpha)
             };
             draw_simple_text(
-                rt,
+                surface,
                 &pct_str,
                 artist_fmt,
                 pct_color,
@@ -561,9 +541,7 @@ pub fn draw_taskbar_widget(
             } else {
                 Rgba(ink, ink, ink, 0.22 * v_alpha)
             };
-            if let Ok(tb) = solid_brush(rt, track_color) {
-                rt.FillRoundedRectangle(&track_rr, &tb);
-            }
+            rt.FillRoundedRectangle(&track_rr, surface.brush(track_color));
             let fill_w = (bar_r - bar_l) * (pct.min(100) as f32 / 100.0);
             if fill_w > 0.5 {
                 let fill_col = palette.accent(0.95 * v_alpha);
@@ -577,9 +555,7 @@ pub fn draw_taskbar_widget(
                     radiusX: bar_h * 0.5,
                     radiusY: bar_h * 0.5,
                 };
-                if let Ok(fb) = solid_brush(rt, fill_col) {
-                    rt.FillRoundedRectangle(&fill_rr, &fb);
-                }
+                rt.FillRoundedRectangle(&fill_rr, surface.brush(fill_col));
             }
         } else if !single_line {
             // Bottom line: Artist (normal) or synced lyric (lyrics mode)
@@ -605,7 +581,7 @@ pub fn draw_taskbar_widget(
 
             let bottom_anim = draw_marquee_line(
                 ctx,
-                rt,
+                surface,
                 p.bottom_text,
                 "",
                 bottom_fmt,
@@ -626,7 +602,7 @@ pub fn draw_taskbar_widget(
             let btn_radius = m.button_radius();
             // Previous button
             draw_icon_button(
-                rt,
+                surface,
                 m.prev_rect(),
                 btn_radius,
                 "\u{E892}",
@@ -642,7 +618,7 @@ pub fn draw_taskbar_widget(
 
             // Play / Pause button
             draw_icon_button(
-                rt,
+                surface,
                 m.play_rect(),
                 btn_radius,
                 if p.is_playing { "\u{E769}" } else { "\u{E768}" },
@@ -658,7 +634,7 @@ pub fn draw_taskbar_widget(
 
             // Next button
             draw_icon_button(
-                rt,
+                surface,
                 m.next_rect(),
                 btn_radius,
                 "\u{E893}",
@@ -672,15 +648,12 @@ pub fn draw_taskbar_widget(
                 &palette,
             );
         } else if p.show_visualizer {
-            draw_taskbar_visualizer(rt, &m, &palette, &p.visualizer_levels);
+            draw_taskbar_visualizer(surface, &m, &palette, &p.visualizer_levels);
         }
 
         if p.show_progress_bar && p.is_playing && p.duration_ms > 0 {
             let ratio = (p.position_ms.max(0) as f64 / p.duration_ms as f64).clamp(0.0, 1.0) as f32;
-            draw_taskbar_progress_bar(ctx, rt, &p, &m, &palette, rrect, ratio);
-            if !p.reduced_motion && ratio < 1.0 {
-                needs_anim = true;
-            }
+            draw_taskbar_progress_bar(ctx, surface, &p, &m, &palette, rrect, ratio);
         }
 
         if p.offset_x_dip.abs() > 0.01 {
@@ -694,11 +667,12 @@ pub fn draw_taskbar_widget(
 
 /// FluentFlyout-style rounded vertical pill bars in the trailing control slot.
 fn draw_taskbar_visualizer(
-    rt: &ID2D1RenderTarget,
+    surface: &LayeredSurface,
     m: &TaskbarMetrics,
     palette: &UiPalette,
     levels: &[f32; crate::visualizer::BAR_COUNT],
 ) {
+    let rt = &surface.rt;
     let slot_left = m.prev_rect().left;
     let slot_right = m.next_rect().right;
     let slot_w = (slot_right - slot_left).max(1.0);
@@ -719,10 +693,7 @@ fn draw_taskbar_visualizer(
     let min_h = if m.compact { 2.0 } else { 2.6 };
     let peak = levels.iter().copied().fold(0.0f32, f32::max);
     let bar_alpha = if peak < 0.02 { 0.42 } else { 0.95 };
-    let color = palette.accent(bar_alpha);
-    let Ok(brush) = solid_brush(rt, color) else {
-        return;
-    };
+    let brush = surface.brush(palette.accent(bar_alpha));
     unsafe {
         for (i, level) in levels.iter().enumerate() {
             // Gamma-expand so quiet/mid bands still read clearly in the taskbar.
@@ -740,7 +711,7 @@ fn draw_taskbar_visualizer(
                 radiusX: bar_w * 0.5,
                 radiusY: bar_w * 0.5,
             };
-            rt.FillRoundedRectangle(&rr, &brush);
+            rt.FillRoundedRectangle(&rr, brush);
         }
     }
 }
@@ -748,13 +719,14 @@ fn draw_taskbar_visualizer(
 #[allow(clippy::too_many_arguments)]
 fn draw_taskbar_progress_bar(
     ctx: &RenderContext,
-    rt: &ID2D1RenderTarget,
+    surface: &LayeredSurface,
     p: &TaskbarDrawParams<'_>,
     m: &TaskbarMetrics,
     palette: &UiPalette,
     rrect: D2D1_ROUNDED_RECT,
     ratio: f32,
 ) {
+    let rt = &surface.rt;
     let draw_bars = || unsafe {
         let bar_top = m.progress_bar_top();
         let bar_bottom = bar_top + m.progress_bar_height();
@@ -771,9 +743,7 @@ fn draw_taskbar_progress_bar(
             right: p.width_dip,
             bottom: bar_bottom,
         };
-        if let Ok(b) = solid_brush(rt, track_col) {
-            let _ = rt.FillRectangle(&track_rect, &b);
-        }
+        rt.FillRectangle(&track_rect, surface.brush(track_col));
         let fill_w = p.width_dip * ratio.clamp(0.0, 1.0);
         if fill_w > 0.25 {
             let fill_rect = D2D_RECT_F {
@@ -782,9 +752,7 @@ fn draw_taskbar_progress_bar(
                 right: fill_w,
                 bottom: bar_bottom,
             };
-            if let Ok(b) = solid_brush(rt, palette.accent(0.95)) {
-                let _ = rt.FillRectangle(&fill_rect, &b);
-            }
+            rt.FillRectangle(&fill_rect, surface.brush(palette.accent(0.95)));
         }
     };
 
