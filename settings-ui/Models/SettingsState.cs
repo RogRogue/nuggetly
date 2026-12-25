@@ -149,4 +149,10 @@ public sealed class UpdateState
 
     [JsonPropertyName("message")]
     public string? Message { get; set; }
+
+    [JsonPropertyName("releaseNotes")]
+    public string? ReleaseNotes { get; set; }
+
+    [JsonPropertyName("htmlUrl")]
+    public string? HtmlUrl { get; set; }
 }

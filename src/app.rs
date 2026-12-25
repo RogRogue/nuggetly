@@ -22,8 +22,8 @@ use crate::taskbar_widget::{
     SMALL_TASKBAR_THRESHOLD_DIP,
 };
 use crate::tray::{
-    TrayIcon, CMD_CONTROLS, CMD_EXIT, CMD_LYRICS, CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REFRESH,
-    CMD_SETTINGS, CMD_STARTUP, CMD_UPDATE,
+    TrayIcon, CMD_CONTROLS, CMD_COPY_TRACK, CMD_EXIT, CMD_FOCUS_APP, CMD_LYRICS, CMD_POS_LEFT,
+    CMD_POS_RIGHT, CMD_REFRESH, CMD_SETTINGS, CMD_STARTUP, CMD_UPDATE,
 };
 use crate::updater::{UpdateStatus, UpdaterHandle};
 use crate::visualizer::{self, VisualizerHandle};
@@ -32,7 +32,11 @@ use crate::{LYRIC_LEAD_MS, TIMER_ANIM, TIMER_LYRICS, TIMER_PROGRESS};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::Instant;
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HANDLE, HWND};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+};
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::WindowsAndMessaging::{
     KillTimer, PostQuitMessage, SetTimer, SystemParametersInfoW, SPI_GETHIGHCONTRAST,
@@ -1159,6 +1163,14 @@ impl AppState {
             CMD_STARTUP => {
                 settings::toggle_startup();
             }
+            CMD_COPY_TRACK => {
+                self.copy_current_track();
+            }
+            CMD_FOCUS_APP => {
+                if let Some(ref s) = self.smtc {
+                    s.send(SmtcCommand::FocusActiveApp);
+                }
+            }
             CMD_REFRESH => {
                 let cover = self.track.thumbnail_bytes.clone();
                 let cover_bytes = cover.as_ref().map(|a| a.as_slice());
@@ -1198,6 +1210,29 @@ impl AppState {
         }
     }
 
+    pub(crate) fn set_flyout_volume(&mut self, percent: u32) {
+        let clamped = percent.min(100);
+        self.flyout.volume_percent = clamped;
+        if clamped > 0 {
+            self.flyout.volume_muted = false;
+        }
+        if !self.preview_mode {
+            audio::set_app_volume(&self.track.source_app_token, clamped);
+        }
+    }
+
+    pub(crate) fn copy_current_track(&mut self) -> bool {
+        let text = format_track_copy_text(&self.track.title, &self.track.artist);
+        if text.is_empty() {
+            return false;
+        }
+        let ok = copy_text_to_clipboard(&text);
+        if ok && self.flyout.visible {
+            self.flyout.copied_at = Some(Instant::now());
+        }
+        ok
+    }
+
     pub(crate) fn toggle_flyout_mute(&mut self) {
         self.flyout.volume_muted = !self.flyout.volume_muted;
         if !self.preview_mode
@@ -1216,10 +1251,12 @@ impl AppState {
             return;
         }
         match audio::get_app_volume(&self.track.source_app_token) {
-            Some((_, muted)) => {
+            Some((pct, muted)) => {
+                self.flyout.volume_percent = pct.min(100);
                 self.flyout.volume_muted = muted;
             }
             None => {
+                self.flyout.volume_percent = 100;
                 self.flyout.volume_muted = false;
             }
         }
@@ -1376,6 +1413,43 @@ pub(crate) fn flyout_lyric_targets(
         }
         None
     })
+}
+
+pub(crate) fn format_track_copy_text(title: &str, artist: &str) -> String {
+    let title = title.trim();
+    let artist = artist.trim();
+    match (artist.is_empty(), title.is_empty()) {
+        (false, false) => format!("{artist} - {title}"),
+        (true, false) => title.to_string(),
+        (false, true) => artist.to_string(),
+        (true, true) => String::new(),
+    }
+}
+
+fn copy_text_to_clipboard(text: &str) -> bool {
+    const CF_UNICODETEXT: u32 = 13;
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let byte_len = wide.len() * std::mem::size_of::<u16>();
+    unsafe {
+        if OpenClipboard(HWND::default()).is_err() {
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, byte_len) else {
+            let _ = CloseClipboard();
+            return false;
+        };
+        let ptr = GlobalLock(hmem) as *mut u16;
+        if ptr.is_null() {
+            let _ = CloseClipboard();
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+        let _ = GlobalUnlock(hmem);
+        let ok = SetClipboardData(CF_UNICODETEXT, HANDLE(hmem.0)).is_ok();
+        let _ = CloseClipboard();
+        ok
+    }
 }
 
 pub(crate) fn find_next_non_empty(lines: &[LyricLine], start: usize) -> &str {
@@ -1588,5 +1662,16 @@ mod tests {
         let (yb, ab) = renderer::flyout_lyric_transition(0.0, -1.0);
         assert!((yb + 24.0).abs() < 1e-4);
         assert!(approx(ab, [0.0, 0.20, 0.46, 1.0, 0.46]));
+    }
+
+    #[test]
+    fn track_copy_text_formats_cleanly() {
+        assert_eq!(
+            format_track_copy_text("W.D.Y.W.F.M?", "The Neighbourhood"),
+            "The Neighbourhood - W.D.Y.W.F.M?"
+        );
+        assert_eq!(format_track_copy_text("  Solo Track  ", ""), "Solo Track");
+        assert_eq!(format_track_copy_text("", "  Only Artist "), "Only Artist");
+        assert_eq!(format_track_copy_text("  ", " "), "");
     }
 }

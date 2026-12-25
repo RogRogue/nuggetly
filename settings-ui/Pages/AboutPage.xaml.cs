@@ -10,6 +10,7 @@ public partial class AboutPage : Page
     private const string RepoUrl = "https://github.com/raizelkisuke/nuggety";
     private const string IssuesUrl = "https://github.com/raizelkisuke/nuggety/issues";
     private string _updateAction = "checkForUpdates";
+    private string? _releaseHtmlUrl;
 
     public AboutPage()
     {
@@ -30,8 +31,10 @@ public partial class AboutPage : Page
             (PageTitle, "nav_about", "About"),
             (AboutSubtitle, "about_subtitle", "Lightweight Windows 11 taskbar media widget"),
             (UpdatesHeader, "section_updates", "Updates"),
+            (ReleaseNotesHeader, "update_release_notes", "Release notes"),
             (OpenLogsTitle, "open_logs_title", "Open logs folder"),
             (OpenLogsDesc, "open_logs_desc", "View diagnostic log files for troubleshooting"));
+        ViewReleaseBtn.Content = state.S("update_view_on_github", "View on GitHub");
         VersionBadge.Text = string.IsNullOrWhiteSpace(state.Version) ? string.Empty : $"v{state.Version}";
 
         if (state.TrackActive && !string.IsNullOrWhiteSpace(state.TrackTitle))
@@ -60,6 +63,8 @@ public partial class AboutPage : Page
         var upd = state.Update;
         var last = upd.LastChecked;
         UpdateProgress.Visibility = Visibility.Collapsed;
+        ReleaseNotesCard.Visibility = Visibility.Collapsed;
+        _releaseHtmlUrl = null;
         UpdateBtn.IsEnabled = true;
         _updateAction = "checkForUpdates";
 
@@ -85,6 +90,13 @@ public partial class AboutPage : Page
                 UpdateDesc.Text = $"v{upd.Version} · {state.S("update_desc_available", "Ready to download and install.")}";
                 UpdateBtn.Content = state.S("update_btn_install", "Install");
                 _updateAction = "installUpdate";
+                if (!string.IsNullOrWhiteSpace(upd.ReleaseNotes))
+                {
+                    ReleaseNotesText.Text = upd.ReleaseNotes;
+                    _releaseHtmlUrl = string.IsNullOrWhiteSpace(upd.HtmlUrl) ? RepoUrl : upd.HtmlUrl;
+                    ViewReleaseBtn.Visibility = Visibility.Visible;
+                    ReleaseNotesCard.Visibility = Visibility.Visible;
+                }
                 break;
 
             case "downloading":
@@ -122,6 +134,14 @@ public partial class AboutPage : Page
     private void UpdateBtn_Click(object sender, RoutedEventArgs e)
     {
         App.Ipc.SendAction(new { type = _updateAction });
+    }
+
+    private void ViewReleaseBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (!string.IsNullOrWhiteSpace(_releaseHtmlUrl))
+        {
+            OpenUrl(_releaseHtmlUrl);
+        }
     }
 
     private void GitHubCard_Click(object sender, RoutedEventArgs e)

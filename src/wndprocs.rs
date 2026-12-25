@@ -33,13 +33,16 @@ pub(crate) unsafe extern "system" fn widget_wndproc(
     // Open the modal context menu outside APP's RefCell borrow so re-entrant
     // WM_MOUSELEAVE and timer messages are processed instead of dropped.
     if msg == WM_RBUTTONUP {
-        let status = APP.with(|cell| {
+        let (status, has_active_track) = APP.with(|cell| {
             cell.try_borrow()
                 .ok()
-                .and_then(|b| b.as_ref().map(|a| a.update_status.clone()))
-                .unwrap_or(UpdateStatus::Idle)
+                .and_then(|b| {
+                    b.as_ref()
+                        .map(|a| (a.update_status.clone(), a.track.is_active))
+                })
+                .unwrap_or((UpdateStatus::Idle, false))
         });
-        let cmd = show_context_menu(hwnd, &status);
+        let cmd = show_context_menu(hwnd, &status, has_active_track);
         APP.with(|cell| {
             if let Ok(mut borrow) = cell.try_borrow_mut() {
                 if let Some(app) = borrow.as_mut() {
@@ -91,7 +94,8 @@ pub(crate) unsafe extern "system" fn widget_wndproc(
                 let step = if delta > 0 { 5 } else { -5 };
                 if let Some(pct) = audio::adjust_app_volume(&app.track.source_app_token, step) {
                     app.widgets[idx].volume_hud = Some((pct, Instant::now()));
-                    if app.flyout.visible && step > 0 {
+                    app.flyout.volume_percent = pct.min(100);
+                    if step > 0 {
                         app.flyout.volume_muted = false;
                     }
                     app.render_all();
@@ -358,6 +362,7 @@ pub(crate) unsafe extern "system" fn flyout_wndproc(
                     app.flyout.press_shuffle = false;
                     app.flyout.press_repeat = false;
                     app.flyout.press_mute = false;
+                    app.flyout.press_copy = false;
                     app.flyout.press_lyric = None;
                     app.render_all();
                 }
@@ -403,6 +408,15 @@ pub(crate) unsafe extern "system" fn flyout_wndproc(
                         app.flyout.drag = Some(FlyoutDrag::Progress(ratio));
                         true
                     }
+                    Some(FlyoutDrag::Volume(_)) => {
+                        let ratio = FlyoutWindow::volume_ratio_at(x);
+                        app.flyout.drag = Some(FlyoutDrag::Volume(ratio));
+                        let pct = (ratio * 100.0).round() as u32;
+                        if pct != app.flyout.volume_percent {
+                            app.set_flyout_volume(pct);
+                        }
+                        true
+                    }
                     None => false,
                 };
                 if hover_changed || drag_changed {
@@ -434,11 +448,20 @@ pub(crate) unsafe extern "system" fn flyout_wndproc(
             WM_MOUSEWHEEL => {
                 let delta = ((wparam.0 >> 16) as i16) as i32;
                 let step = if delta > 0 { 5 } else { -5 };
-                if let Some(pct) = audio::adjust_app_volume(&app.track.source_app_token, step) {
+                let next_pct = if app.preview_mode {
+                    let cur = app.flyout.volume_percent as i32;
+                    let next = (cur + step).clamp(0, 100) as u32;
+                    app.set_flyout_volume(next);
+                    Some(next)
+                } else {
+                    audio::adjust_app_volume(&app.track.source_app_token, step)
+                };
+                if let Some(pct) = next_pct {
                     let now = Instant::now();
                     for widget in app.widgets.iter_mut() {
                         widget.volume_hud = Some((pct, now));
                     }
+                    app.flyout.volume_percent = pct.min(100);
                     if step > 0 {
                         app.flyout.volume_muted = false;
                     }
@@ -455,9 +478,14 @@ pub(crate) unsafe extern "system" fn flyout_wndproc(
                 app.flyout.press_repeat = false;
                 app.flyout.press_lyric = None;
                 app.flyout.press_mute = FlyoutWindow::hit_mute(x, y);
+                app.flyout.press_copy = FlyoutWindow::hit_copy(x, y);
 
                 if let Some(ratio) = FlyoutWindow::hit_progress(x, y) {
                     app.flyout.start_drag(FlyoutDrag::Progress(ratio));
+                } else if let Some(ratio) = FlyoutWindow::hit_volume(x, y) {
+                    app.flyout.start_drag(FlyoutDrag::Volume(ratio));
+                    let pct = (ratio * 100.0).round() as u32;
+                    app.set_flyout_volume(pct);
                 } else {
                     app.flyout.press_shuffle = app.track.shuffle_enabled
                         && point_in_rect(
@@ -496,6 +524,11 @@ pub(crate) unsafe extern "system" fn flyout_wndproc(
                                 app.seek_to_ms(target_ms);
                             }
                         }
+                        FlyoutDrag::Volume(_) => {
+                            let ratio = FlyoutWindow::volume_ratio_at(x);
+                            let pct = (ratio * 100.0).round() as u32;
+                            app.set_flyout_volume(pct);
+                        }
                     }
                     app.render_all();
                     return Some(LRESULT(0));
@@ -507,6 +540,7 @@ pub(crate) unsafe extern "system" fn flyout_wndproc(
                 let wn = app.flyout.press_next;
                 let wr = app.flyout.press_repeat;
                 let wmute = app.flyout.press_mute;
+                let wcopy = app.flyout.press_copy;
                 let wlyric = app.flyout.press_lyric.take();
                 app.flyout.press_prev = false;
                 app.flyout.press_play = false;
@@ -514,6 +548,7 @@ pub(crate) unsafe extern "system" fn flyout_wndproc(
                 app.flyout.press_shuffle = false;
                 app.flyout.press_repeat = false;
                 app.flyout.press_mute = false;
+                app.flyout.press_copy = false;
 
                 if ws
                     && app.track.shuffle_enabled
@@ -549,6 +584,8 @@ pub(crate) unsafe extern "system" fn flyout_wndproc(
                     }
                 } else if wmute && FlyoutWindow::hit_mute(x, y) {
                     app.toggle_flyout_mute();
+                } else if wcopy && FlyoutWindow::hit_copy(x, y) {
+                    app.copy_current_track();
                 } else if FlyoutWindow::hit_cover(x, y) {
                     app.flyout.hide();
                     app.set_progress_timer(false);
@@ -583,13 +620,16 @@ pub(crate) unsafe extern "system" fn tray_wndproc(
     // Open the modal context menu outside APP's RefCell borrow so re-entrant
     // messages (timers, updates, WM_NULL) are processed cleanly.
     if msg == WM_TRAY_ICON && TrayIcon::is_context_click(lparam) {
-        let status = APP.with(|cell| {
+        let (status, has_active_track) = APP.with(|cell| {
             cell.try_borrow()
                 .ok()
-                .and_then(|b| b.as_ref().map(|a| a.update_status.clone()))
-                .unwrap_or(UpdateStatus::Idle)
+                .and_then(|b| {
+                    b.as_ref()
+                        .map(|a| (a.update_status.clone(), a.track.is_active))
+                })
+                .unwrap_or((UpdateStatus::Idle, false))
         });
-        let cmd = show_context_menu(hwnd, &status);
+        let cmd = show_context_menu(hwnd, &status, has_active_track);
         APP.with(|cell| {
             if let Ok(mut borrow) = cell.try_borrow_mut() {
                 if let Some(app) = borrow.as_mut() {

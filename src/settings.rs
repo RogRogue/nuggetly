@@ -898,7 +898,8 @@ mod tests {
         assert_eq!(display_app_name("spotify"), "Spotify");
         assert_eq!(display_app_name("chrome"), "Google Chrome");
         assert_eq!(display_app_name("msedge"), "Microsoft Edge");
-        assert_eq!(display_app_name("tidal"), "Tidal");
+        assert_eq!(display_app_name("tidal"), "TIDAL");
+        assert_eq!(display_app_name("customplayer"), "Customplayer");
 
         let active = vec!["spotify".to_string(), "chrome".to_string()];
         assert_eq!(normalize_manual_app("Spotify.exe", &active), "spotify");

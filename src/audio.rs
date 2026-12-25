@@ -147,6 +147,28 @@ pub fn set_app_muted(app_token: &str, muted: bool) -> bool {
     updated
 }
 
+/// Sets the WASAPI session volume of the active media app to an exact percentage (0..=100).
+/// Automatically unmutes when setting a non-zero volume.
+/// Returns the resulting percentage if at least one matching session was updated.
+pub fn set_app_volume(app_token: &str, percent: u32) -> Option<u32> {
+    let clamped = percent.min(100);
+    let level = clamped as f32 / 100.0;
+    let mut updated = false;
+    unsafe {
+        for_each_matching_session(app_token, |vol, _is_active| {
+            if vol.SetMasterVolume(level, std::ptr::null()).is_ok() {
+                if clamped > 0 {
+                    if let Err(err) = vol.SetMute(false, std::ptr::null()) {
+                        log::debug!(target: "audio", "unmute after volume set failed: {err}");
+                    }
+                }
+                updated = true;
+            }
+        });
+    }
+    updated.then_some(clamped)
+}
+
 /// Adjusts the WASAPI session volume of the active media app (matched by `app_token`,
 /// falling back to `spotify.exe` when empty) by `delta_percent` (e.g. `+5` or `-5`).
 /// Returns the resulting percentage (0..=100) if at least one matching session was found.

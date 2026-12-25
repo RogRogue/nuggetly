@@ -301,6 +301,7 @@ fn main() {
                         .into(),
                 asset_size: 925_000,
                 checksums_url: None,
+                release_notes: "• Added in-flyout volume slider & percentage\n• Expanded supported media apps\n• SHA-256 verification for updates".into(),
                 html_url: "https://github.com/raizelkisuke/nuggety/releases/tag/v1.1.0".into(),
             })
         } else if preview_mode {

@@ -711,6 +711,8 @@ fn build_strings_map(s: &i18n::Strings) -> Value {
         ("update_btn_checking", s.update_btn_checking),
         ("update_btn_install", s.update_btn_install),
         ("toast_update_error", s.toast_update_error),
+        ("update_release_notes", s.update_release_notes),
+        ("update_view_on_github", s.update_view_on_github),
         ("open_logs_title", s.open_logs_title),
         ("open_logs_desc", s.open_logs_desc),
     ] {
@@ -770,7 +772,12 @@ fn serialize_update_status(
         UpdateStatus::Idle => json!({ "kind": "idle", "lastChecked": last_str }),
         UpdateStatus::Checking => json!({ "kind": "checking" }),
         UpdateStatus::UpToDate => json!({ "kind": "upToDate", "lastChecked": last_str }),
-        UpdateStatus::Available(info) => json!({ "kind": "available", "version": info.version }),
+        UpdateStatus::Available(info) => json!({
+            "kind": "available",
+            "version": info.version,
+            "releaseNotes": info.release_notes,
+            "htmlUrl": info.html_url,
+        }),
         UpdateStatus::Downloading { version, percent } => {
             json!({ "kind": "downloading", "version": version, "percent": percent })
         }

@@ -4,9 +4,9 @@ mod primitives;
 mod taskbar;
 
 pub use flyout::{
-    draw_flyout, flyout_cover_rect, flyout_lyric_row_rect, flyout_mute_rect, flyout_next_rect,
-    flyout_play_rect, flyout_prev_rect, flyout_progress_hit_rect, flyout_repeat_rect,
-    flyout_shuffle_rect, FlyoutDrawParams,
+    draw_flyout, flyout_copy_rect, flyout_cover_rect, flyout_lyric_row_rect, flyout_mute_rect,
+    flyout_next_rect, flyout_play_rect, flyout_prev_rect, flyout_progress_hit_rect,
+    flyout_repeat_rect, flyout_shuffle_rect, flyout_volume_hit_rect, FlyoutDrawParams,
 };
 #[cfg(test)]
 pub use flyout::flyout_lyric_transition;
@@ -572,8 +572,8 @@ mod tests {
         for r in &rows {
             assert_eq!(r.left, 16.0);
             assert_eq!(r.right, 348.0);
-            assert!(r.top >= 178.0);
-            assert!(r.bottom <= 308.0);
+            assert!(r.top >= 202.0);
+            assert!(r.bottom <= 332.0);
             assert!(r.top < r.bottom);
         }
         for i in 0..4 {
@@ -658,20 +658,27 @@ mod tests {
         let play = flyout_play_rect(w);
         let next = flyout_next_rect(w);
         let repeat = flyout_repeat_rect(w);
+        let vol = flyout_volume_hit_rect(w);
+        let copy = flyout_copy_rect(w);
+        let cover = flyout_cover_rect();
         assert!(shuffle.left >= 14.0);
         assert!(shuffle.right < prev.left);
         assert!(prev.right < play.left);
         assert!(play.right < next.left);
         assert!(next.right < repeat.left);
-        assert!(mute.left > repeat.right);
-        assert!(mute.top >= play.top && mute.bottom <= play.bottom);
-        assert!((mute.right - (w - 14.0)).abs() < 1e-4);
         // Shuffle and repeat flank the centered transport group symmetrically.
         assert!((shuffle.left - (w - repeat.right)).abs() < 1e-4);
         assert_eq!(shuffle.bottom - shuffle.top, repeat.bottom - repeat.top);
 
+        // Volume row sits cleanly below transport controls and above lyrics.
+        assert!(mute.top >= play.bottom);
+        assert!(mute.right < vol.left);
+        assert!(vol.right < w - 40.0);
+        assert!(copy.left > cover.right && copy.right <= w);
+
         let first_lyric = flyout_lyric_row_rect(w, 0);
         assert!(first_lyric.top > mute.bottom);
+        assert!(first_lyric.top > vol.bottom);
     }
 
     #[test]

@@ -25,6 +25,8 @@ pub const CMD_POS_RIGHT: u32 = 7;
 pub const CMD_CONTROLS: u32 = 8;
 pub const CMD_SETTINGS: u32 = 9;
 pub const CMD_UPDATE: u32 = 10;
+pub const CMD_COPY_TRACK: u32 = 11;
+pub const CMD_FOCUS_APP: u32 = 12;
 
 pub struct TrayIcon {
     pub hwnd: HWND,
@@ -164,7 +166,11 @@ pub fn enable_dark_menus() {
     }
 }
 
-pub fn show_context_menu(owner_hwnd: HWND, update_status: &UpdateStatus) -> u32 {
+pub fn show_context_menu(
+    owner_hwnd: HWND,
+    update_status: &UpdateStatus,
+    has_active_track: bool,
+) -> u32 {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
             return 0;
@@ -199,6 +205,22 @@ pub fn show_context_menu(owner_hwnd: HWND, update_status: &UpdateStatus) -> u32 
             PCWSTR(to_wide_null(s.menu_settings).as_ptr()),
         );
         let _ = SetMenuDefaultItem(menu, CMD_SETTINGS, 0);
+
+        if has_active_track {
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                CMD_COPY_TRACK as usize,
+                PCWSTR(to_wide_null(s.copy_track_info).as_ptr()),
+            );
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                CMD_FOCUS_APP as usize,
+                PCWSTR(to_wide_null(s.focus_app_label).as_ptr()),
+            );
+        }
 
         // 2. Widget & layout section
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());

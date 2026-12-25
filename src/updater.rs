@@ -144,6 +144,7 @@ pub struct UpdateInfo {
     pub download_url: String,
     pub asset_size: u64,
     pub checksums_url: Option<String>,
+    pub release_notes: String,
     pub html_url: String,
 }
 
@@ -172,6 +173,8 @@ pub enum UpdateStatus {
 #[derive(Deserialize)]
 struct GithubRelease {
     tag_name: String,
+    #[serde(default)]
+    body: String,
     #[serde(default)]
     html_url: String,
     #[serde(default)]
@@ -484,10 +487,61 @@ fn fetch_latest_release() -> (UpdateStatus, Option<u64>) {
             download_url: asset.browser_download_url.clone(),
             asset_size: asset.size,
             checksums_url,
+            release_notes: sanitize_release_notes(&release.body),
             html_url: release.html_url,
         }),
         Some(checked_at),
     )
+}
+
+const MAX_RELEASE_NOTES_CHARS: usize = 1500;
+
+pub fn sanitize_release_notes(raw: &str) -> String {
+    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut prev_blank = true;
+
+    for line in normalized.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            if !prev_blank {
+                out_lines.push(String::new());
+                prev_blank = true;
+            }
+            continue;
+        }
+        prev_blank = false;
+
+        let cleaned = if let Some(rest) = trimmed.strip_prefix("### ") {
+            rest.trim().to_string()
+        } else if let Some(rest) = trimmed.strip_prefix("## ") {
+            rest.trim().to_string()
+        } else if let Some(rest) = trimmed.strip_prefix("# ") {
+            rest.trim().to_string()
+        } else if let Some(rest) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
+            format!("• {}", rest.trim())
+        } else {
+            trimmed.to_string()
+        };
+        let cleaned = cleaned.replace("**", "");
+        out_lines.push(cleaned);
+    }
+
+    while out_lines.last().is_some_and(|l| l.is_empty()) {
+        out_lines.pop();
+    }
+
+    let joined = out_lines.join("\n");
+    if joined.chars().count() <= MAX_RELEASE_NOTES_CHARS {
+        joined
+    } else {
+        let mut truncated: String = joined.chars().take(MAX_RELEASE_NOTES_CHARS).collect();
+        while truncated.ends_with(char::is_whitespace) {
+            truncated.pop();
+        }
+        truncated.push('…');
+        truncated
+    }
 }
 
 const MAX_CHECKSUMS_SIZE: usize = 64 * 1024;
@@ -1439,5 +1493,21 @@ notahash  Nuggety-win-Portable.zip
         );
         assert_eq!(parse_sha256sums(sample, "Nuggety-win-Portable.zip"), None);
         assert_eq!(parse_sha256sums(sample, "missing.exe"), None);
+    }
+
+    #[test]
+    fn sanitize_release_notes_cleans_markdown() {
+        let raw = "## What's Changed\r\n\r\n- **Volume slider** in flyout\r\n* Expanded app catalog\r\n\r\n\r\n### Fixes\r\n- Multi-output WASAPI support\r\n";
+        let cleaned = sanitize_release_notes(raw);
+        assert_eq!(
+            cleaned,
+            "What's Changed\n\n• Volume slider in flyout\n• Expanded app catalog\n\nFixes\n• Multi-output WASAPI support"
+        );
+        assert_eq!(sanitize_release_notes("   \r\n  "), "");
+
+        let long = "a".repeat(MAX_RELEASE_NOTES_CHARS + 50);
+        let truncated = sanitize_release_notes(&long);
+        assert!(truncated.ends_with('…'));
+        assert_eq!(truncated.chars().count(), MAX_RELEASE_NOTES_CHARS + 1);
     }
 }

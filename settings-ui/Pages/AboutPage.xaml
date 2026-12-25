@@ -45,29 +45,66 @@
                 FontWeight="SemiBold"
                 Margin="0,0,0,8" />
 
-            <ui:CardControl Icon="{ui:SymbolIcon ArrowDownload24}" Margin="0,0,0,20">
-                <ui:CardControl.Header>
+            <StackPanel Margin="0,0,0,20">
+                <ui:CardControl Icon="{ui:SymbolIcon ArrowDownload24}">
+                    <ui:CardControl.Header>
+                        <StackPanel>
+                            <TextBlock x:Name="UpdateTitle" Text="Check for updates" FontSize="14" />
+                            <TextBlock x:Name="UpdateDesc" Text="Checks automatically once a day." FontSize="12" Opacity="0.65" TextWrapping="Wrap" />
+                            <ProgressBar
+                                x:Name="UpdateProgress"
+                                Height="4"
+                                Minimum="0"
+                                Maximum="100"
+                                Margin="0,8,0,0"
+                                Width="280"
+                                HorizontalAlignment="Left"
+                                Visibility="Collapsed" />
+                        </StackPanel>
+                    </ui:CardControl.Header>
+                    <ui:Button
+                        x:Name="UpdateBtn"
+                        MinWidth="84"
+                        Content="Check"
+                        Appearance="Primary"
+                        Click="UpdateBtn_Click" />
+                </ui:CardControl>
+
+                <ui:Card
+                    x:Name="ReleaseNotesCard"
+                    Margin="0,8,0,0"
+                    Padding="16,14"
+                    Visibility="Collapsed">
                     <StackPanel>
-                        <TextBlock x:Name="UpdateTitle" Text="Check for updates" FontSize="14" />
-                        <TextBlock x:Name="UpdateDesc" Text="Checks automatically once a day." FontSize="12" Opacity="0.65" TextWrapping="Wrap" />
-                        <ProgressBar
-                            x:Name="UpdateProgress"
-                            Height="4"
-                            Minimum="0"
-                            Maximum="100"
-                            Margin="0,8,0,0"
-                            Width="280"
-                            HorizontalAlignment="Left"
-                            Visibility="Collapsed" />
+                        <Grid Margin="0,0,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock
+                                x:Name="ReleaseNotesHeader"
+                                Text="Release notes"
+                                FontSize="13"
+                                FontWeight="SemiBold"
+                                VerticalAlignment="Center" />
+                            <ui:Button
+                                x:Name="ViewReleaseBtn"
+                                Grid.Column="1"
+                                Content="View on GitHub"
+                                Appearance="Transparent"
+                                Padding="8,4"
+                                FontSize="12"
+                                Click="ViewReleaseBtn_Click" />
+                        </Grid>
+                        <TextBlock
+                            x:Name="ReleaseNotesText"
+                            FontSize="12.5"
+                            Opacity="0.82"
+                            LineHeight="19"
+                            TextWrapping="Wrap" />
                     </StackPanel>
-                </ui:CardControl.Header>
-                <ui:Button
-                    x:Name="UpdateBtn"
-                    MinWidth="84"
-                    Content="Check"
-                    Appearance="Primary"
-                    Click="UpdateBtn_Click" />
-            </ui:CardControl>
+                </ui:Card>
+            </StackPanel>
 
             <!-- Links & Resources Section -->
             <TextBlock

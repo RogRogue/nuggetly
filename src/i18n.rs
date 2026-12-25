@@ -144,6 +144,9 @@ pub struct Strings {
     pub focus_app_label: &'static str,
     pub open_logs_title: &'static str,
     pub open_logs_desc: &'static str,
+    pub copy_track_info: &'static str,
+    pub update_release_notes: &'static str,
+    pub update_view_on_github: &'static str,
 }
 
 const TR: Strings = Strings {
@@ -286,6 +289,9 @@ const TR: Strings = Strings {
     focus_app_label: "Medya uygulamasını öne getir",
     open_logs_title: "Log klasörünü aç",
     open_logs_desc: "Hata bildirimi ve sorun giderme için uygulama günlüklerini görüntüle",
+    copy_track_info: "Şarkı bilgisini kopyala",
+    update_release_notes: "Sürüm notları",
+    update_view_on_github: "GitHub'da görüntüle",
 };
 
 const EN: Strings = Strings {
@@ -428,6 +434,9 @@ const EN: Strings = Strings {
     focus_app_label: "Bring media app to front",
     open_logs_title: "Open logs folder",
     open_logs_desc: "View diagnostic log files for troubleshooting",
+    copy_track_info: "Copy track info",
+    update_release_notes: "Release notes",
+    update_view_on_github: "View on GitHub",
 };
 
 static LANG_OVERRIDE: AtomicU8 = AtomicU8::new(255); // 255 = uninitialized
