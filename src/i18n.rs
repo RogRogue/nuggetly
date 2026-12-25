@@ -142,6 +142,8 @@ pub struct Strings {
     pub repeat_label: &'static str,
     pub repeat_one_label: &'static str,
     pub focus_app_label: &'static str,
+    pub open_logs_title: &'static str,
+    pub open_logs_desc: &'static str,
 }
 
 const TR: Strings = Strings {
@@ -282,6 +284,8 @@ const TR: Strings = Strings {
     repeat_label: "Tekrar",
     repeat_one_label: "Tek şarkıyı tekrarla",
     focus_app_label: "Medya uygulamasını öne getir",
+    open_logs_title: "Log klasörünü aç",
+    open_logs_desc: "Hata bildirimi ve sorun giderme için uygulama günlüklerini görüntüle",
 };
 
 const EN: Strings = Strings {
@@ -422,6 +426,8 @@ const EN: Strings = Strings {
     repeat_label: "Repeat",
     repeat_one_label: "Repeat one",
     focus_app_label: "Bring media app to front",
+    open_logs_title: "Open logs folder",
+    open_logs_desc: "View diagnostic log files for troubleshooting",
 };
 
 static LANG_OVERRIDE: AtomicU8 = AtomicU8::new(255); // 255 = uninitialized

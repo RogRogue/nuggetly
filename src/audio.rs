@@ -1,8 +1,8 @@
 use crate::app_catalog;
 use windows::core::Interface;
 use windows::Win32::Media::Audio::{
-    eMultimedia, eRender, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator,
-    ISimpleAudioVolume, MMDeviceEnumerator,
+    eMultimedia, eRender, AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2,
+    IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
 
@@ -10,27 +10,14 @@ fn matches_audio_session(session_id_lower: &str, app_token: &str) -> bool {
     app_catalog::matches_audio_session(session_id_lower, app_token)
 }
 
-/// Enumerates WASAPI render sessions matching `app_token` (falling back to
-/// `spotify.exe` when empty) and invokes `f` for each matching session volume.
-/// Returns `true` if at least one matching session was found.
-unsafe fn for_each_matching_session<F: FnMut(&ISimpleAudioVolume)>(
+unsafe fn for_each_matching_session_on_device<F: FnMut(&ISimpleAudioVolume, bool)>(
+    device: &IMMDevice,
     app_token: &str,
-    mut f: F,
+    f: &mut F,
 ) -> bool {
-    let Ok(enumerator): windows::core::Result<IMMDeviceEnumerator> =
-        CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
-    else {
-        log::debug!(target: "audio", "WASAPI device enumerator unavailable");
-        return false;
-    };
-    let Ok(device) = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) else {
-        log::debug!(target: "audio", "no default render audio endpoint");
-        return false;
-    };
     let Ok(manager): windows::core::Result<IAudioSessionManager2> =
         device.Activate(CLSCTX_ALL, None)
     else {
-        log::debug!(target: "audio", "failed to activate audio session manager");
         return false;
     };
     let Ok(sessions) = manager.GetSessionEnumerator() else {
@@ -59,23 +46,71 @@ unsafe fn for_each_matching_session<F: FnMut(&ISimpleAudioVolume)>(
             continue;
         }
 
+        let is_active = ctrl
+            .GetState()
+            .map(|state| state == AudioSessionStateActive)
+            .unwrap_or(false);
+
         let Ok(vol): windows::core::Result<ISimpleAudioVolume> = ctrl.cast() else {
             continue;
         };
         found = true;
-        f(&vol);
+        f(&vol, is_active);
+    }
+
+    found
+}
+
+/// Enumerates WASAPI render sessions matching `app_token` (falling back to
+/// `spotify.exe` when empty) across all active render endpoints so per-app
+/// output routing (e.g. headphones, Sonar virtual sinks) works identically to
+/// the default device. Invokes `f` with `(volume, is_active)` for each match.
+unsafe fn for_each_matching_session<F: FnMut(&ISimpleAudioVolume, bool)>(
+    app_token: &str,
+    mut f: F,
+) -> bool {
+    let Ok(enumerator): windows::core::Result<IMMDeviceEnumerator> =
+        CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+    else {
+        log::debug!(target: "audio", "WASAPI device enumerator unavailable");
+        return false;
+    };
+
+    let mut found = false;
+    if let Ok(collection) = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) {
+        if let Ok(count) = collection.GetCount() {
+            for i in 0..count {
+                if let Ok(device) = collection.Item(i) {
+                    if for_each_matching_session_on_device(&device, app_token, &mut f) {
+                        found = true;
+                    }
+                }
+            }
+            return found;
+        }
+    }
+
+    if let Ok(device) = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) {
+        found = for_each_matching_session_on_device(&device, app_token, &mut f);
+    } else {
+        log::debug!(target: "audio", "no default render audio endpoint");
     }
 
     found
 }
 
 /// Reads the WASAPI session volume and mute state of the active media app.
-/// Returns `(percentage 0..=100, muted)` if a matching session was found.
+/// Prefers an actively playing session when the app has sessions on multiple
+/// endpoints. Returns `(percentage 0..=100, muted)` if a matching session was found.
 pub fn get_app_volume(app_token: &str) -> Option<(u32, bool)> {
-    let mut result: Option<(u32, bool)> = None;
+    let mut active_result: Option<(u32, bool)> = None;
+    let mut fallback_result: Option<(u32, bool)> = None;
     unsafe {
-        for_each_matching_session(app_token, |vol| {
-            if result.is_some() {
+        for_each_matching_session(app_token, |vol, is_active| {
+            if active_result.is_some() {
+                return;
+            }
+            if !is_active && fallback_result.is_some() {
                 return;
             }
             let Ok(cur) = vol.GetMasterVolume() else {
@@ -84,13 +119,18 @@ pub fn get_app_volume(app_token: &str) -> Option<(u32, bool)> {
             let Ok(muted) = vol.GetMute() else {
                 return;
             };
-            result = Some((
+            let reading = (
                 (cur.clamp(0.0, 1.0) * 100.0).round() as u32,
                 muted.as_bool(),
-            ));
+            );
+            if is_active {
+                active_result = Some(reading);
+            } else {
+                fallback_result = Some(reading);
+            }
         });
     }
-    result
+    active_result.or(fallback_result)
 }
 
 /// Sets the WASAPI session mute state of the active media app.
@@ -98,7 +138,7 @@ pub fn get_app_volume(app_token: &str) -> Option<(u32, bool)> {
 pub fn set_app_muted(app_token: &str, muted: bool) -> bool {
     let mut updated = false;
     unsafe {
-        for_each_matching_session(app_token, |vol| {
+        for_each_matching_session(app_token, |vol, _is_active| {
             if vol.SetMute(muted, std::ptr::null()).is_ok() {
                 updated = true;
             }
@@ -111,9 +151,10 @@ pub fn set_app_muted(app_token: &str, muted: bool) -> bool {
 /// falling back to `spotify.exe` when empty) by `delta_percent` (e.g. `+5` or `-5`).
 /// Returns the resulting percentage (0..=100) if at least one matching session was found.
 pub fn adjust_app_volume(app_token: &str, delta_percent: i32) -> Option<u32> {
-    let mut updated_pct: Option<u32> = None;
+    let mut active_pct: Option<u32> = None;
+    let mut fallback_pct: Option<u32> = None;
     unsafe {
-        for_each_matching_session(app_token, |vol| {
+        for_each_matching_session(app_token, |vol, is_active| {
             let Ok(cur) = vol.GetMasterVolume() else {
                 return;
             };
@@ -124,11 +165,16 @@ pub fn adjust_app_volume(app_token: &str, delta_percent: i32) -> Option<u32> {
                         log::debug!(target: "audio", "unmute after volume raise failed: {err}");
                     }
                 }
-                updated_pct = Some((next * 100.0).round() as u32);
+                let pct = (next * 100.0).round() as u32;
+                if is_active {
+                    active_pct = Some(pct);
+                } else {
+                    fallback_pct = Some(pct);
+                }
             }
         });
     }
-    updated_pct
+    active_pct.or(fallback_pct)
 }
 
 #[cfg(test)]

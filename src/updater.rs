@@ -140,8 +140,10 @@ pub fn launch_restart_command(exe_path: &Path, args: &[String]) {
 pub struct UpdateInfo {
     pub version: String,
     pub tag_name: String,
+    pub asset_name: String,
     pub download_url: String,
     pub asset_size: u64,
+    pub checksums_url: Option<String>,
     pub html_url: String,
 }
 
@@ -457,6 +459,15 @@ fn fetch_latest_release() -> (UpdateStatus, Option<u64>) {
         );
     }
 
+    let checksums_url = release
+        .assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
+        .and_then(|a| {
+            let (h, _, _) = split_https_url(&a.browser_download_url)?;
+            is_trusted_download_host(&h).then(|| a.browser_download_url.clone())
+        });
+
     let clean_ver = release
         .tag_name
         .trim()
@@ -469,18 +480,207 @@ fn fetch_latest_release() -> (UpdateStatus, Option<u64>) {
         UpdateStatus::Available(UpdateInfo {
             version: clean_ver,
             tag_name: release.tag_name,
+            asset_name: asset.name.clone(),
             download_url: asset.browser_download_url.clone(),
             asset_size: asset.size,
+            checksums_url,
             html_url: release.html_url,
         }),
         Some(checked_at),
     )
 }
 
+const MAX_CHECKSUMS_SIZE: usize = 64 * 1024;
+
+struct Sha256 {
+    state: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_len: u64,
+}
+
+impl Sha256 {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+
+    fn new() -> Self {
+        Self {
+            state: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+                0x5be0cd19,
+            ],
+            buf: [0; 64],
+            buf_len: 0,
+            total_len: 0,
+        }
+    }
+
+    fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                block[i * 4],
+                block[i * 4 + 1],
+                block[i * 4 + 2],
+                block[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(Self::K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+
+        state[0] = state[0].wrapping_add(a);
+        state[1] = state[1].wrapping_add(b);
+        state[2] = state[2].wrapping_add(c);
+        state[3] = state[3].wrapping_add(d);
+        state[4] = state[4].wrapping_add(e);
+        state[5] = state[5].wrapping_add(f);
+        state[6] = state[6].wrapping_add(g);
+        state[7] = state[7].wrapping_add(h);
+    }
+
+    fn update(&mut self, mut data: &[u8]) {
+        self.total_len = self.total_len.wrapping_add(data.len() as u64);
+        if self.buf_len > 0 {
+            let take = (64 - self.buf_len).min(data.len());
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            data = &data[take..];
+            if self.buf_len == 64 {
+                let block = self.buf;
+                Self::compress(&mut self.state, &block);
+                self.buf_len = 0;
+            }
+        }
+        while data.len() >= 64 {
+            let mut block = [0u8; 64];
+            block.copy_from_slice(&data[..64]);
+            Self::compress(&mut self.state, &block);
+            data = &data[64..];
+        }
+        if !data.is_empty() {
+            self.buf[..data.len()].copy_from_slice(data);
+            self.buf_len = data.len();
+        }
+    }
+
+    fn finalize_hex(mut self) -> String {
+        let bit_len = self.total_len.wrapping_mul(8);
+        self.buf[self.buf_len] = 0x80;
+        self.buf_len += 1;
+        if self.buf_len > 56 {
+            for b in &mut self.buf[self.buf_len..64] {
+                *b = 0;
+            }
+            let block = self.buf;
+            Self::compress(&mut self.state, &block);
+            self.buf_len = 0;
+        }
+        for b in &mut self.buf[self.buf_len..56] {
+            *b = 0;
+        }
+        self.buf[56..64].copy_from_slice(&bit_len.to_be_bytes());
+        let block = self.buf;
+        Self::compress(&mut self.state, &block);
+
+        let mut out = String::with_capacity(64);
+        for word in self.state {
+            use std::fmt::Write as _;
+            let _ = write!(out, "{word:08x}");
+        }
+        out
+    }
+}
+
+pub fn parse_sha256sums(content: &str, asset_name: &str) -> Option<String> {
+    for raw in content.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let hash = parts.next()?;
+        let name = parts.next()?.trim_start_matches('*');
+        let basename = name.rsplit(['/', '\\']).next().unwrap_or(name);
+        if basename.eq_ignore_ascii_case(asset_name)
+            && hash.len() == 64
+            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+fn fetch_expected_sha256(
+    checksums_url: Option<&str>,
+    asset_name: &str,
+) -> Result<Option<String>, UpdateErrorKind> {
+    let Some(url) = checksums_url else {
+        return Ok(None);
+    };
+    let (host, port, path) = split_https_url(url).ok_or(UpdateErrorKind::UntrustedUrl)?;
+    if !is_trusted_download_host(&host) {
+        return Err(UpdateErrorKind::UntrustedUrl);
+    }
+    let response = http::get(&host, port, &path, [10_000, 10_000, 15_000, 20_000], None)
+        .map_err(|_| UpdateErrorKind::Network)?;
+    let status_code = response.status_code().map_err(|_| UpdateErrorKind::Network)?;
+    if status_code != 200 {
+        return Err(UpdateErrorKind::HttpStatus(status_code));
+    }
+    let bytes = response.read_body(MAX_CHECKSUMS_SIZE).map_err(|err| match err {
+        HttpError::Network => UpdateErrorKind::Network,
+        HttpError::BodyTooLarge => UpdateErrorKind::InvalidResponse,
+    })?;
+    let text = String::from_utf8(bytes).map_err(|_| UpdateErrorKind::InvalidResponse)?;
+    let expected = parse_sha256sums(&text, asset_name).ok_or(UpdateErrorKind::InvalidBinary)?;
+    Ok(Some(expected))
+}
+
 fn winhttp_download_to_file<F>(
     url: &str,
     dest_path: &Path,
     expected_size: u64,
+    expected_sha256: Option<&str>,
     mut on_progress: F,
 ) -> Result<(), UpdateErrorKind>
 where
@@ -506,6 +706,7 @@ where
         let mut header = [0u8; 2];
         let mut header_len = 0usize;
         let mut total_written = 0u64;
+        let mut hasher = Sha256::new();
         let mut last_pct = 0u8;
         let mut last_emit = Instant::now();
         loop {
@@ -526,6 +727,7 @@ where
             if total_written > MAX_BINARY_SIZE {
                 return Err(UpdateErrorKind::InvalidBinary);
             }
+            hasher.update(chunk);
             file.write_all(chunk).map_err(|_| UpdateErrorKind::IoFailed)?;
             if total_expected > 0 {
                 let pct = ((total_written.saturating_mul(100)) / total_expected).min(100) as u8;
@@ -541,6 +743,18 @@ where
         file.flush().map_err(|_| UpdateErrorKind::IoFailed)?;
         drop(file);
         validate_downloaded_artifact(&header[..header_len], total_written, expected_size, is_zip)?;
+        if let Some(expected_hash) = expected_sha256 {
+            let actual_hash = hasher.finalize_hex();
+            if !actual_hash.eq_ignore_ascii_case(expected_hash) {
+                log::warn!(
+                    target: "updater",
+                    "SHA-256 mismatch for {}: expected {expected_hash}, got {actual_hash}",
+                    dest_path.display()
+                );
+                return Err(UpdateErrorKind::InvalidBinary);
+            }
+            log::info!(target: "updater", "verified SHA-256 checksum for {}", dest_path.display());
+        }
         on_progress(100);
         Ok(())
     })();
@@ -803,6 +1017,22 @@ impl UpdaterHandle {
                 manual: true,
             });
 
+            // Resolve optional SHA256SUMS.txt before downloading the binary.
+            let expected_sha256 =
+                match fetch_expected_sha256(info.checksums_url.as_deref(), &info.asset_name) {
+                    Ok(hash) => hash,
+                    Err(err) => {
+                        log::warn!(target: "updater", "failed to fetch/parse SHA256SUMS.txt: {err:?}");
+                        handle.busy.store(false, Ordering::SeqCst);
+                        handle.emit(AppEvent::UpdateStatusChanged {
+                            status: UpdateStatus::Error(err),
+                            last_check_unix: None,
+                            manual: true,
+                        });
+                        return;
+                    }
+                };
+
             // Velopack in-place .nupkg path: applies silently via Update.exe without triggering
             // Setup.exe's "already installed / Repair" dialog.
             let lower_url = info.download_url.to_ascii_lowercase();
@@ -826,6 +1056,7 @@ impl UpdaterHandle {
                         &info.download_url,
                         &pkg_path,
                         info.asset_size,
+                        expected_sha256.as_deref(),
                         |pct| {
                             handle.emit(AppEvent::UpdateStatusChanged {
                                 status: UpdateStatus::Downloading {
@@ -884,6 +1115,7 @@ impl UpdaterHandle {
                     &info.download_url,
                     &tmp_path,
                     info.asset_size,
+                    expected_sha256.as_deref(),
                     |pct| {
                         handle.emit(AppEvent::UpdateStatusChanged {
                             status: UpdateStatus::Downloading {
@@ -931,6 +1163,7 @@ impl UpdaterHandle {
                     &info.download_url,
                     &tmp_zip,
                     info.asset_size,
+                    expected_sha256.as_deref(),
                     |pct| {
                         handle.emit(AppEvent::UpdateStatusChanged {
                             status: UpdateStatus::Downloading {
@@ -1155,5 +1388,56 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sha256_matches_nist_vectors() {
+        let hash = |input: &[u8]| {
+            let mut h = Sha256::new();
+            h.update(input);
+            h.finalize_hex()
+        };
+        assert_eq!(
+            hash(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            hash(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            hash(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+
+        // Multi-chunk streaming produces identical digest.
+        let mut streamed = Sha256::new();
+        for chunk in b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".chunks(7) {
+            streamed.update(chunk);
+        }
+        assert_eq!(
+            streamed.finalize_hex(),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+    }
+
+    #[test]
+    fn parse_sha256sums_extracts_matching_asset() {
+        let sample = "\
+# Release checksums
+BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD  Nuggety-win-Setup.exe
+248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1 *dist/out/Nuggety-1.2.1-full.nupkg
+notahash  Nuggety-win-Portable.zip
+";
+        assert_eq!(
+            parse_sha256sums(sample, "nuggety-win-setup.exe").as_deref(),
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
+        assert_eq!(
+            parse_sha256sums(sample, "Nuggety-1.2.1-full.nupkg").as_deref(),
+            Some("248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1")
+        );
+        assert_eq!(parse_sha256sums(sample, "Nuggety-win-Portable.zip"), None);
+        assert_eq!(parse_sha256sums(sample, "missing.exe"), None);
     }
 }

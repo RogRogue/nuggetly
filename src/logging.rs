@@ -94,13 +94,25 @@ fn file_name(preview: bool) -> &'static str {
     }
 }
 
-fn log_file_path(preview: bool) -> PathBuf {
+pub fn log_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    base.join("Nuggety")
-        .join("logs")
-        .join(file_name(preview))
+    base.join("Nuggety").join("logs")
+}
+
+fn log_file_path(preview: bool) -> PathBuf {
+    log_dir().join(file_name(preview))
+}
+
+pub fn open_log_dir() {
+    let dir = log_dir();
+    if let Err(err) = fs::create_dir_all(&dir) {
+        log::warn!(target: "app", "failed to create logs directory {}: {err}", dir.display());
+    }
+    if let Err(err) = std::process::Command::new("explorer.exe").arg(&dir).spawn() {
+        log::warn!(target: "app", "failed to open logs directory {}: {err}", dir.display());
+    }
 }
 
 fn backup_path(path: &Path) -> PathBuf {

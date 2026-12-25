@@ -14,6 +14,10 @@ public sealed class SettingsStore
 
     public void ApplyState(SettingsState state)
     {
+        if ((state.Strings is null || state.Strings.Count == 0) && Current.Strings.Count > 0)
+        {
+            state.Strings = Current.Strings;
+        }
         Current = state;
         IsApplyingState = true;
         try

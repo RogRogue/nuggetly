@@ -89,11 +89,21 @@
 
             <ui:CardAction
                 Icon="{ui:SymbolIcon Bug24}"
-                Margin="0,0,0,20"
+                Margin="0,0,0,4"
                 Click="IssueCard_Click">
                 <StackPanel>
                     <TextBlock x:Name="IssueTitle" Text="Report an Issue" FontSize="14" />
                     <TextBlock x:Name="IssueDesc" Text="Share a bug report or feature request on GitHub" FontSize="12" Opacity="0.65" />
+                </StackPanel>
+            </ui:CardAction>
+
+            <ui:CardAction
+                Icon="{ui:SymbolIcon FolderOpen24}"
+                Margin="0,0,0,20"
+                Click="OpenLogsCard_Click">
+                <StackPanel>
+                    <TextBlock x:Name="OpenLogsTitle" Text="Open logs folder" FontSize="14" />
+                    <TextBlock x:Name="OpenLogsDesc" Text="View diagnostic log files for troubleshooting" FontSize="12" Opacity="0.65" />
                 </StackPanel>
             </ui:CardAction>
 

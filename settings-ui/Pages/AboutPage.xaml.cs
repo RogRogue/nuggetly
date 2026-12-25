@@ -29,7 +29,9 @@ public partial class AboutPage : Page
         state.SetText(
             (PageTitle, "nav_about", "About"),
             (AboutSubtitle, "about_subtitle", "Lightweight Windows 11 taskbar media widget"),
-            (UpdatesHeader, "section_updates", "Updates"));
+            (UpdatesHeader, "section_updates", "Updates"),
+            (OpenLogsTitle, "open_logs_title", "Open logs folder"),
+            (OpenLogsDesc, "open_logs_desc", "View diagnostic log files for troubleshooting"));
         VersionBadge.Text = string.IsNullOrWhiteSpace(state.Version) ? string.Empty : $"v{state.Version}";
 
         if (state.TrackActive && !string.IsNullOrWhiteSpace(state.TrackTitle))
@@ -130,6 +132,11 @@ public partial class AboutPage : Page
     private void IssueCard_Click(object sender, RoutedEventArgs e)
     {
         OpenUrl(IssuesUrl);
+    }
+
+    private void OpenLogsCard_Click(object sender, RoutedEventArgs e)
+    {
+        App.Ipc.SendAction(new { type = "openLogsFolder" });
     }
 
     private static void OpenUrl(string url)

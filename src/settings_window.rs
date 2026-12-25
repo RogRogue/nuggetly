@@ -80,6 +80,7 @@ pub enum SettingsAction {
     RemoveFilterApp(String),
     CheckForUpdates,
     InstallUpdate,
+    OpenLogsFolder,
     ResetSettings,
     Refresh,
     Exit,
@@ -173,6 +174,7 @@ pub fn parse_settings_action(raw: &str) -> Option<SettingsAction> {
             .map(SettingsAction::RemoveFilterApp),
         "checkForUpdates" => Some(SettingsAction::CheckForUpdates),
         "installUpdate" => Some(SettingsAction::InstallUpdate),
+        "openLogsFolder" => Some(SettingsAction::OpenLogsFolder),
         "resetSettings" => Some(SettingsAction::ResetSettings),
         "refresh" => Some(SettingsAction::Refresh),
         "exit" => Some(SettingsAction::Exit),
@@ -273,6 +275,7 @@ pub struct SettingsWindow {
     child: Option<Child>,
     stdin: Option<ChildStdin>,
     ready: bool,
+    last_strings_is_tr: Option<bool>,
     msg_tx: Sender<SettingsProcessEvent>,
     msg_rx: Receiver<SettingsProcessEvent>,
     pending_toast: Option<String>,
@@ -322,6 +325,7 @@ impl SettingsWindow {
                 child: None,
                 stdin: None,
                 ready: false,
+                last_strings_is_tr: None,
                 msg_tx,
                 msg_rx,
                 pending_toast: None,
@@ -385,6 +389,7 @@ impl SettingsWindow {
         self.stdin = stdin;
         self.visible = true;
         self.ready = false;
+        self.last_strings_is_tr = None;
 
         if let Some(stdout) = stdout {
             let tx = self.msg_tx.clone();
@@ -454,6 +459,7 @@ impl SettingsWindow {
         }
         self.ready = false;
         self.visible = false;
+        self.last_strings_is_tr = None;
     }
 
     pub fn close_and_destroy(&mut self) {
@@ -469,6 +475,7 @@ impl SettingsWindow {
         }
         self.ready = false;
         self.visible = false;
+        self.last_strings_is_tr = None;
     }
 
     pub fn drain_events(&mut self) -> Vec<SettingsProcessEvent> {
@@ -499,6 +506,7 @@ impl SettingsWindow {
             return;
         }
 
+        let is_tr = i18n::is_turkish();
         let s = i18n::strings();
         let toast = self.pending_toast.take();
         let update_json = serialize_update_status(p.update_status, p.last_update_check, s);
@@ -519,126 +527,17 @@ impl SettingsWindow {
             .map(|t| json!({ "token": t, "label": display_app_name(t) }))
             .collect();
 
-        let mut strings_map = serde_json::Map::new();
-        for (k, v) in [
-            ("show_lyrics", s.show_lyrics),
-            ("show_controls", s.show_controls),
-            ("show_visualizer", s.show_visualizer),
-            ("show_visualizer_desc", s.show_visualizer_desc),
-            ("show_cover", s.show_cover),
-            ("show_cover_desc", s.show_cover_desc),
-            ("show_progress_bar", s.show_progress_bar),
-            ("show_progress_bar_desc", s.show_progress_bar_desc),
-            ("reduced_motion", s.reduced_motion),
-            ("reduced_motion_desc", s.reduced_motion_desc),
-            ("background_opacity", s.background_opacity),
-            ("background_opacity_desc", s.background_opacity_desc),
-            ("accent_color", s.accent_color),
-            ("accent_color_desc", s.accent_color_desc),
-            ("accent_from_cover", s.accent_from_cover),
-            ("accent_windows", s.accent_windows),
-            ("accent_custom", s.accent_custom),
-            ("reset_settings", s.reset_settings),
-            ("reset_settings_desc", s.reset_settings_desc),
-            ("reset_btn", s.reset_btn),
-            ("reset_confirm_title", s.reset_confirm_title),
-            ("reset_confirm_msg", s.reset_confirm_msg),
-            ("controls_desc", s.controls_desc),
-            ("position", s.position),
-            ("pos_left", s.pos_left),
-            ("pos_right", s.pos_right),
-            ("taskbar_target", s.taskbar_target),
-            ("taskbar_target_desc", s.taskbar_target_desc),
-            ("target_primary", s.target_primary),
-            ("target_secondary", s.target_secondary),
-            ("target_all", s.target_all),
-            ("compact_taskbar", s.compact_taskbar),
-            ("compact_taskbar_desc", s.compact_taskbar_desc),
-            ("compact_auto", s.compact_auto),
-            ("compact_always", s.compact_always),
-            ("compact_never", s.compact_never),
-            ("compact_single_line", s.compact_single_line),
-            ("compact_single_line_desc", s.compact_single_line_desc),
-            ("hide_fullscreen", s.hide_fullscreen),
-            ("hide_fullscreen_desc", s.hide_fullscreen_desc),
-            ("start_with_windows", s.start_with_windows),
-            ("refresh_position", s.refresh_position),
-            ("exit", s.exit),
-            ("nav_general", s.nav_general),
-            ("nav_appearance", s.nav_appearance),
-            ("nav_media", s.nav_media),
-            ("nav_about", s.nav_about),
-            ("state_on", s.state_on),
-            ("state_off", s.state_off),
-            ("section_appearance", s.section_appearance),
-            ("section_taskbar", s.section_taskbar),
-            ("section_content", s.section_content),
-            ("section_style", s.section_style),
-            ("accent_presets", s.accent_presets),
-            ("section_behavior", s.section_behavior),
-            ("preview_label", s.preview_label),
-            ("preview_lyrics_on", s.preview_lyrics_on),
-            ("preview_lyrics_off", s.preview_lyrics_off),
-            ("preview_sample_title", s.preview_sample_title),
-            ("preview_sample_artist", s.preview_sample_artist),
-            ("preview_sample_lyric", s.preview_sample_lyric),
-            ("enable_filtering", s.enable_filtering),
-            ("enable_filtering_desc", s.enable_filtering_desc),
-            ("filter_mode", s.filter_mode),
-            ("filter_mode_desc", s.filter_mode_desc),
-            ("whitelist_label", s.whitelist_label),
-            ("blacklist_label", s.blacklist_label),
-            ("allowed_apps_title", s.allowed_apps_title),
-            ("allowed_apps_desc", s.allowed_apps_desc),
-            ("blocked_apps_title", s.blocked_apps_title),
-            ("blocked_apps_desc", s.blocked_apps_desc),
-            ("no_active_sessions", s.no_active_sessions),
-            ("list_empty_hint", s.list_empty_hint),
-            ("add_manually_label", s.add_manually_label),
-            ("placeholder_spotify", s.placeholder_spotify),
-            ("placeholder_chrome", s.placeholder_chrome),
-            ("remove_btn", s.remove_btn),
-            ("about_subtitle", s.about_subtitle),
-            ("about_status_title", s.about_status_title),
-            ("about_theme", s.about_theme),
-            ("about_theme_dark", s.about_theme_dark),
-            ("about_theme_light", s.about_theme_light),
-            ("about_active_filter", s.about_active_filter),
-            ("about_engine", s.about_engine),
-            ("about_engine_val", s.about_engine_val),
-            ("about_active_track", s.about_active_track),
-            ("about_idle", s.about_idle),
-            ("lyrics_desc", s.lyrics_desc),
-            ("position_desc", s.position_desc),
-            ("startup_desc", s.startup_desc),
-            ("language", s.language),
-            ("language_desc", s.language_desc),
-            ("lang_auto", s.lang_auto),
-            ("add_btn", s.add_btn),
-            ("section_updates", s.section_updates),
-            ("update_title_idle", s.update_title_idle),
-            ("update_title_checking", s.update_title_checking),
-            ("update_title_uptodate", s.update_title_uptodate),
-            ("update_title_available", s.update_title_available),
-            ("update_title_downloading", s.update_title_downloading),
-            ("update_title_installing", s.update_title_installing),
-            ("update_title_error", s.update_title_error),
-            ("update_desc_daily", s.update_desc_daily),
-            ("update_desc_checking", s.update_desc_checking),
-            ("update_desc_uptodate", s.update_desc_uptodate),
-            ("update_desc_available", s.update_desc_available),
-            ("update_desc_installing", s.update_desc_installing),
-            ("update_btn_check", s.update_btn_check),
-            ("update_btn_checking", s.update_btn_checking),
-            ("update_btn_install", s.update_btn_install),
-            ("toast_update_error", s.toast_update_error),
-        ] {
-            strings_map.insert(k.to_string(), Value::String(v.to_string()));
-        }
+        let include_strings = should_include_strings(self.last_strings_is_tr, is_tr);
+        let strings_value = if include_strings {
+            self.last_strings_is_tr = Some(is_tr);
+            Some(build_strings_map(s))
+        } else {
+            None
+        };
 
         let status_text = format_taskbar_status_text(p.taskbar_status, s);
         let accent_hex = p.accent_rgb.map(rgb_to_hex);
-        let payload = json!({
+        let mut payload = json!({
             "type": "state",
             "tab": self.active_tab.as_str(),
             "isLight": p.is_light,
@@ -685,11 +584,139 @@ impl SettingsWindow {
             "trackActive": p.track_active,
             "update": update_json,
             "toast": toast,
-            "strings": Value::Object(strings_map),
         });
+        if let (Some(strings), Some(obj)) = (strings_value, payload.as_object_mut()) {
+            obj.insert("strings".to_string(), strings);
+        }
 
         self.send_json(&payload);
     }
+}
+
+fn should_include_strings(last_sent_is_tr: Option<bool>, current_is_tr: bool) -> bool {
+    last_sent_is_tr != Some(current_is_tr)
+}
+
+fn build_strings_map(s: &i18n::Strings) -> Value {
+    let mut strings_map = serde_json::Map::new();
+    for (k, v) in [
+        ("show_lyrics", s.show_lyrics),
+        ("show_controls", s.show_controls),
+        ("show_visualizer", s.show_visualizer),
+        ("show_visualizer_desc", s.show_visualizer_desc),
+        ("show_cover", s.show_cover),
+        ("show_cover_desc", s.show_cover_desc),
+        ("show_progress_bar", s.show_progress_bar),
+        ("show_progress_bar_desc", s.show_progress_bar_desc),
+        ("reduced_motion", s.reduced_motion),
+        ("reduced_motion_desc", s.reduced_motion_desc),
+        ("background_opacity", s.background_opacity),
+        ("background_opacity_desc", s.background_opacity_desc),
+        ("accent_color", s.accent_color),
+        ("accent_color_desc", s.accent_color_desc),
+        ("accent_from_cover", s.accent_from_cover),
+        ("accent_windows", s.accent_windows),
+        ("accent_custom", s.accent_custom),
+        ("reset_settings", s.reset_settings),
+        ("reset_settings_desc", s.reset_settings_desc),
+        ("reset_btn", s.reset_btn),
+        ("reset_confirm_title", s.reset_confirm_title),
+        ("reset_confirm_msg", s.reset_confirm_msg),
+        ("controls_desc", s.controls_desc),
+        ("position", s.position),
+        ("pos_left", s.pos_left),
+        ("pos_right", s.pos_right),
+        ("taskbar_target", s.taskbar_target),
+        ("taskbar_target_desc", s.taskbar_target_desc),
+        ("target_primary", s.target_primary),
+        ("target_secondary", s.target_secondary),
+        ("target_all", s.target_all),
+        ("compact_taskbar", s.compact_taskbar),
+        ("compact_taskbar_desc", s.compact_taskbar_desc),
+        ("compact_auto", s.compact_auto),
+        ("compact_always", s.compact_always),
+        ("compact_never", s.compact_never),
+        ("compact_single_line", s.compact_single_line),
+        ("compact_single_line_desc", s.compact_single_line_desc),
+        ("hide_fullscreen", s.hide_fullscreen),
+        ("hide_fullscreen_desc", s.hide_fullscreen_desc),
+        ("start_with_windows", s.start_with_windows),
+        ("refresh_position", s.refresh_position),
+        ("exit", s.exit),
+        ("nav_general", s.nav_general),
+        ("nav_appearance", s.nav_appearance),
+        ("nav_media", s.nav_media),
+        ("nav_about", s.nav_about),
+        ("state_on", s.state_on),
+        ("state_off", s.state_off),
+        ("section_appearance", s.section_appearance),
+        ("section_taskbar", s.section_taskbar),
+        ("section_content", s.section_content),
+        ("section_style", s.section_style),
+        ("accent_presets", s.accent_presets),
+        ("section_behavior", s.section_behavior),
+        ("preview_label", s.preview_label),
+        ("preview_lyrics_on", s.preview_lyrics_on),
+        ("preview_lyrics_off", s.preview_lyrics_off),
+        ("preview_sample_title", s.preview_sample_title),
+        ("preview_sample_artist", s.preview_sample_artist),
+        ("preview_sample_lyric", s.preview_sample_lyric),
+        ("enable_filtering", s.enable_filtering),
+        ("enable_filtering_desc", s.enable_filtering_desc),
+        ("filter_mode", s.filter_mode),
+        ("filter_mode_desc", s.filter_mode_desc),
+        ("whitelist_label", s.whitelist_label),
+        ("blacklist_label", s.blacklist_label),
+        ("allowed_apps_title", s.allowed_apps_title),
+        ("allowed_apps_desc", s.allowed_apps_desc),
+        ("blocked_apps_title", s.blocked_apps_title),
+        ("blocked_apps_desc", s.blocked_apps_desc),
+        ("no_active_sessions", s.no_active_sessions),
+        ("list_empty_hint", s.list_empty_hint),
+        ("add_manually_label", s.add_manually_label),
+        ("placeholder_spotify", s.placeholder_spotify),
+        ("placeholder_chrome", s.placeholder_chrome),
+        ("remove_btn", s.remove_btn),
+        ("about_subtitle", s.about_subtitle),
+        ("about_status_title", s.about_status_title),
+        ("about_theme", s.about_theme),
+        ("about_theme_dark", s.about_theme_dark),
+        ("about_theme_light", s.about_theme_light),
+        ("about_active_filter", s.about_active_filter),
+        ("about_engine", s.about_engine),
+        ("about_engine_val", s.about_engine_val),
+        ("about_active_track", s.about_active_track),
+        ("about_idle", s.about_idle),
+        ("lyrics_desc", s.lyrics_desc),
+        ("position_desc", s.position_desc),
+        ("startup_desc", s.startup_desc),
+        ("language", s.language),
+        ("language_desc", s.language_desc),
+        ("lang_auto", s.lang_auto),
+        ("add_btn", s.add_btn),
+        ("section_updates", s.section_updates),
+        ("update_title_idle", s.update_title_idle),
+        ("update_title_checking", s.update_title_checking),
+        ("update_title_uptodate", s.update_title_uptodate),
+        ("update_title_available", s.update_title_available),
+        ("update_title_downloading", s.update_title_downloading),
+        ("update_title_installing", s.update_title_installing),
+        ("update_title_error", s.update_title_error),
+        ("update_desc_daily", s.update_desc_daily),
+        ("update_desc_checking", s.update_desc_checking),
+        ("update_desc_uptodate", s.update_desc_uptodate),
+        ("update_desc_available", s.update_desc_available),
+        ("update_desc_installing", s.update_desc_installing),
+        ("update_btn_check", s.update_btn_check),
+        ("update_btn_checking", s.update_btn_checking),
+        ("update_btn_install", s.update_btn_install),
+        ("toast_update_error", s.toast_update_error),
+        ("open_logs_title", s.open_logs_title),
+        ("open_logs_desc", s.open_logs_desc),
+    ] {
+        strings_map.insert(k.to_string(), Value::String(v.to_string()));
+    }
+    Value::Object(strings_map)
 }
 
 impl Drop for SettingsWindow {
@@ -896,6 +923,10 @@ mod tests {
             None
         );
         assert_eq!(
+            parse_settings_action(r#"{"type":"openLogsFolder"}"#),
+            Some(SettingsAction::OpenLogsFolder)
+        );
+        assert_eq!(
             parse_settings_action(r#"{"type":"resetSettings"}"#),
             Some(SettingsAction::ResetSettings)
         );
@@ -928,5 +959,15 @@ mod tests {
     fn rgb_hex_formatting() {
         assert_eq!(rgb_to_hex((1.0, 0.0, 0.5)), "#FF0080");
         assert_eq!(rgb_to_hex((-0.2, 1.4, 0.0)), "#00FF00");
+    }
+
+    #[test]
+    fn strings_included_only_on_initial_or_language_change() {
+        assert!(should_include_strings(None, false));
+        assert!(should_include_strings(None, true));
+        assert!(!should_include_strings(Some(false), false));
+        assert!(!should_include_strings(Some(true), true));
+        assert!(should_include_strings(Some(false), true));
+        assert!(should_include_strings(Some(true), false));
     }
 }

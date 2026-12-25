@@ -3,13 +3,17 @@ use crate::state::{AppEvent, LyricLine, SyncedLyrics, WM_APP_LYRICS_UPDATED};
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
+use std::time::SystemTime;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+
+const MAX_CACHE_FILES: usize = 500;
+const PRUNE_TARGET_FILES: usize = 400;
 
 pub struct LyricsRequest {
     pub track_key: String,
@@ -160,6 +164,8 @@ pub fn start_lyrics_service(notify_hwnd: HWND, event_tx: Sender<AppEvent>) -> Ly
                                 }
                                 if let Err(err) = fs::write(path, &raw) {
                                     log::warn!(target: "lyrics", "failed to write lyrics cache: {err}");
+                                } else {
+                                    prune_cache_dir(dir, MAX_CACHE_FILES, PRUNE_TARGET_FILES);
                                 }
                             }
                             log::debug!(target: "lyrics", "lyrics fetched for {}", req.track_key);
@@ -382,6 +388,8 @@ fn winhttp_get_https(host: &str, path: &str) -> FetchOutcome {
 
 pub fn parse_lrc(lrc: &str) -> Option<SyncedLyrics> {
     let mut lines = Vec::new();
+    let mut offset_ms: i64 = 0;
+
     for raw in lrc.lines() {
         let mut rest = raw;
         let mut timestamps = Vec::new();
@@ -396,6 +404,9 @@ pub fn parse_lrc(lrc: &str) -> Option<SyncedLyrics> {
             let tag = &after_open[..close];
             if let Some(ms) = parse_timestamp_ms(tag) {
                 timestamps.push(ms);
+                rest = &after_open[close + 1..];
+            } else if let Some(parsed_offset) = parse_offset_tag_ms(tag) {
+                offset_ms = parsed_offset;
                 rest = &after_open[close + 1..];
             } else {
                 break;
@@ -416,8 +427,56 @@ pub fn parse_lrc(lrc: &str) -> Option<SyncedLyrics> {
     if lines.is_empty() {
         return None;
     }
+    if offset_ms != 0 {
+        for line in &mut lines {
+            // Standard LRC [offset:+ms] shifts lyrics earlier (subtracts from timestamps);
+            // negative offsets delay lyrics.
+            line.time_ms = line.time_ms.saturating_sub(offset_ms).max(0);
+        }
+    }
     lines.sort_by_key(|l| l.time_ms);
     Some(SyncedLyrics { lines })
+}
+
+fn parse_offset_tag_ms(tag: &str) -> Option<i64> {
+    let (key, val) = tag.split_once(':')?;
+    if !key.trim().eq_ignore_ascii_case("offset") {
+        return None;
+    }
+    val.trim().parse::<i64>().ok()
+}
+
+fn prune_cache_dir(dir: &Path, max_files: usize, keep_files: usize) {
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut lrc_files: Vec<(SystemTime, PathBuf)> = Vec::new();
+    for entry in read_dir.flatten() {
+        let path = entry.path();
+        let is_lrc = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("lrc"))
+            .unwrap_or(false);
+        if !is_lrc {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        lrc_files.push((modified, path));
+    }
+    if lrc_files.len() <= max_files {
+        return;
+    }
+    lrc_files.sort_by_key(|(modified, _)| *modified);
+    let remove_count = lrc_files.len().saturating_sub(keep_files.min(max_files));
+    for (_, path) in lrc_files.into_iter().take(remove_count) {
+        if let Err(err) = fs::remove_file(&path) {
+            log::debug!(target: "lyrics", "failed to prune cached lyric {}: {err}", path.display());
+        }
+    }
 }
 
 fn parse_timestamp_ms(tag: &str) -> Option<i64> {
@@ -631,5 +690,52 @@ mod tests {
         });
         assert_eq!(outcome, None);
         assert_eq!(*calls.borrow(), vec![("lrclib.net", false)]);
+    }
+
+    #[test]
+    fn parse_lrc_applies_offset_tag() {
+        let pos = parse_lrc("[offset:+500]\n[00:00.20]early\n[00:02.00]second").unwrap();
+        assert_eq!(pos.lines[0].time_ms, 0);
+        assert_eq!(pos.lines[0].text, "early");
+        assert_eq!(pos.lines[1].time_ms, 1500);
+        assert_eq!(pos.lines[1].text, "second");
+
+        let neg = parse_lrc("[OFFSET:-750]\n[00:01.00]delayed").unwrap();
+        assert_eq!(neg.lines[0].time_ms, 1750);
+    }
+
+    #[test]
+    fn prune_cache_dir_removes_oldest_lrc_files_only() {
+        let dir = std::env::temp_dir().join(format!(
+            "nuggety-lyrics-prune-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let keep_other = dir.join("notes.txt");
+        fs::write(&keep_other, "keep").unwrap();
+
+        for i in 0..5 {
+            fs::write(dir.join(format!("track_{i}.lrc")), format!("[00:0{i}.00]line")).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+
+        prune_cache_dir(&dir, 3, 2);
+
+        let remaining_lrc: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().to_string();
+                name.ends_with(".lrc").then_some(name)
+            })
+            .collect();
+        assert_eq!(remaining_lrc.len(), 2);
+        assert!(remaining_lrc.contains(&"track_3.lrc".to_string()));
+        assert!(remaining_lrc.contains(&"track_4.lrc".to_string()));
+        assert!(keep_other.exists());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

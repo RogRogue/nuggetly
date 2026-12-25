@@ -71,3 +71,4 @@ jobs:
             dist/out/Nuggety-win-Portable.zip
             dist/out/Nuggety-${{ steps.version.outputs.version }}-full.nupkg
             dist/out/releases.win.json
+            dist/out/SHA256SUMS.txt

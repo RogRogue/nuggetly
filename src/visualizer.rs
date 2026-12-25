@@ -1,6 +1,7 @@
 use crate::state::{AppEvent, WM_APP_VISUALIZER_UPDATED};
 use std::f32::consts::PI;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, WPARAM};
@@ -27,6 +28,61 @@ const MIN_DB: f32 = -60.0;
 const MAX_DB: f32 = -5.0;
 /// Coherent gain of the 4-term Blackman-Harris window used for the FFT.
 const WINDOW_COHERENT_GAIN: f32 = 0.35875;
+/// Interval between probes to recover real WASAPI loopback after falling back to synthetic bars.
+const LOOPBACK_RECOVERY_INTERVAL: Duration = Duration::from_secs(10);
+
+fn blackman_harris_window() -> &'static [f32; FFT_SIZE] {
+    static WINDOW: OnceLock<[f32; FFT_SIZE]> = OnceLock::new();
+    WINDOW.get_or_init(|| {
+        let mut table = [0.0f32; FFT_SIZE];
+        let denom = (FFT_SIZE as f32 - 1.0).max(1.0);
+        for (i, slot) in table.iter_mut().enumerate() {
+            let t = 2.0 * PI * i as f32 / denom;
+            *slot = 0.35875 - 0.48829 * t.cos() + 0.14128 * (2.0 * t).cos()
+                - 0.01168 * (3.0 * t).cos();
+        }
+        table
+    })
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BandSpec {
+    start_bin: usize,
+    end_bin: usize,
+    tilt: f32,
+}
+
+fn build_band_specs(sample_rate: u32, fft_len: usize) -> [BandSpec; BAR_COUNT] {
+    let mut specs = [BandSpec {
+        start_bin: 1,
+        end_bin: 1,
+        tilt: 1.0,
+    }; BAR_COUNT];
+    if sample_rate == 0 || fft_len < 2 {
+        return specs;
+    }
+    let freq_per_bin = sample_rate as f32 / fft_len as f32;
+    let max_freq = MAX_FREQ_HZ.min(sample_rate as f32 * 0.45).max(MIN_FREQ_HZ * 2.0);
+    let half = fft_len / 2;
+    let ratio = max_freq / MIN_FREQ_HZ;
+    for (i, spec) in specs.iter_mut().enumerate() {
+        let start_freq = MIN_FREQ_HZ * ratio.powf(i as f32 / BAR_COUNT as f32);
+        let end_freq = MIN_FREQ_HZ * ratio.powf((i + 1) as f32 / BAR_COUNT as f32);
+        let start_bin = ((start_freq / freq_per_bin).ceil() as usize).max(1);
+        let end_bin = ((end_freq / freq_per_bin).ceil() as usize)
+            .max(start_bin + 1)
+            .min(half);
+        // Gentle high-frequency tilt (+~21 dB across the band range) compensates
+        // the natural rolloff of music without amplifying the noise floor.
+        let progress = i as f32 / (BAR_COUNT as f32 - 1.0).max(1.0);
+        *spec = BandSpec {
+            start_bin,
+            end_bin,
+            tilt: 1.0 + progress * 12.0,
+        };
+    }
+    specs
+}
 
 /// Calm, symmetric static levels used when reduced motion is enabled.
 pub fn static_levels() -> [f32; BAR_COUNT] {
@@ -81,7 +137,9 @@ pub fn start_visualizer_service(notify_hwnd: HWND, event_tx: Sender<AppEvent>) -
 
 fn run_worker(rx: Receiver<VisualizerCommand>, hwnd_bits: isize, event_tx: Sender<AppEvent>) {
     let mut enabled = false;
-    let mut use_synthetic = false;
+    let mut forced_synthetic = false;
+    let mut fallback_synthetic = false;
+    let mut next_recovery_probe = Instant::now();
     let mut captures = CaptureSet::new();
     let mut levels = [0.0f32; BAR_COUNT];
     let mut phase = 0.0f32;
@@ -96,7 +154,8 @@ fn run_worker(rx: Receiver<VisualizerCommand>, hwnd_bits: isize, event_tx: Sende
                     synthetic,
                 }) => {
                     enabled = true;
-                    use_synthetic = synthetic;
+                    forced_synthetic = synthetic;
+                    fallback_synthetic = false;
                     captures.clear();
                     levels = [0.0; BAR_COUNT];
                     phase = 0.0;
@@ -120,10 +179,13 @@ fn run_worker(rx: Receiver<VisualizerCommand>, hwnd_bits: isize, event_tx: Sende
                         stop = true;
                         break;
                     }
-                    if synthetic && !use_synthetic {
-                        captures.clear();
-                        use_synthetic = true;
+                    if synthetic != forced_synthetic {
+                        forced_synthetic = synthetic;
+                        fallback_synthetic = false;
                         init_failures = 0;
+                        if forced_synthetic {
+                            captures.clear();
+                        }
                     }
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
@@ -136,14 +198,26 @@ fn run_worker(rx: Receiver<VisualizerCommand>, hwnd_bits: isize, event_tx: Sende
         if stop {
             enabled = false;
             captures.clear();
-            use_synthetic = false;
+            forced_synthetic = false;
+            fallback_synthetic = false;
             levels = [0.0; BAR_COUNT];
             had_content = false;
             continue;
         }
 
         let frame_start = Instant::now();
-        let current = if use_synthetic {
+        if fallback_synthetic && !forced_synthetic && Instant::now() >= next_recovery_probe {
+            captures.refresh();
+            if !captures.is_empty() {
+                log::info!(target: "visualizer", "WASAPI loopback endpoint recovered; leaving synthetic fallback");
+                fallback_synthetic = false;
+                init_failures = 0;
+            } else {
+                next_recovery_probe = Instant::now() + LOOPBACK_RECOVERY_INTERVAL;
+            }
+        }
+
+        let current = if forced_synthetic || fallback_synthetic {
             phase += 1.0 / TARGET_FPS as f32;
             synthetic_levels(phase)
         } else {
@@ -157,9 +231,10 @@ fn run_worker(rx: Receiver<VisualizerCommand>, hwnd_bits: isize, event_tx: Sende
                 }
                 if init_failures > TARGET_FPS / 2 {
                     // No usable render endpoint: fall back to a subtle synthetic
-                    // animation instead of polling in vain.
+                    // animation and probe periodically in case a device returns.
                     log::info!(target: "visualizer", "visualizer falling back to synthetic bars");
-                    use_synthetic = true;
+                    fallback_synthetic = true;
+                    next_recovery_probe = Instant::now() + LOOPBACK_RECOVERY_INTERVAL;
                 }
                 [0.0; BAR_COUNT]
             } else {
@@ -240,7 +315,7 @@ struct LoopbackCapture {
     capture: IAudioCaptureClient,
     format: SampleFormat,
     channels: usize,
-    sample_rate: u32,
+    band_specs: [BandSpec; BAR_COUNT],
     ring: Vec<f32>,
     ring_pos: usize,
     scratch_re: Vec<f32>,
@@ -302,7 +377,7 @@ impl LoopbackCapture {
             capture,
             format,
             channels,
-            sample_rate,
+            band_specs: build_band_specs(sample_rate, FFT_SIZE),
             ring: vec![0.0; FFT_SIZE],
             ring_pos: 0,
             scratch_re: vec![0.0; FFT_SIZE],
@@ -403,17 +478,15 @@ impl LoopbackCapture {
             self.last_levels = [0.0; BAR_COUNT];
             return Ok(frames);
         }
-        let denom = (FFT_SIZE as f32 - 1.0).max(1.0);
+        let window = blackman_harris_window();
         for i in 0..FFT_SIZE {
             let idx = (self.ring_pos + i) % FFT_SIZE;
-            let t = 2.0 * PI * i as f32 / denom;
-            let window = 0.35875 - 0.48829 * t.cos() + 0.14128 * (2.0 * t).cos()
-                - 0.01168 * (3.0 * t).cos();
-            self.scratch_re[i] = self.ring[idx] * window;
+            self.scratch_re[i] = self.ring[idx] * window[i];
             self.scratch_im[i] = 0.0;
         }
         fft_in_place(&mut self.scratch_re, &mut self.scratch_im);
-        self.last_levels = compute_bands(&self.scratch_re, &self.scratch_im, self.sample_rate);
+        self.last_levels =
+            compute_bands_with_specs(&self.scratch_re, &self.scratch_im, &self.band_specs);
         Ok(frames)
     }
 }
@@ -589,41 +662,40 @@ fn fft_in_place(re: &mut [f32], im: &mut [f32]) {
     }
 }
 
-/// Maps FFT bins into logarithmic frequency bands and normalizes to 0..=1.
-fn compute_bands(re: &[f32], im: &[f32], sample_rate: u32) -> [f32; BAR_COUNT] {
+/// Maps FFT bins into logarithmic frequency bands using precomputed bin specs.
+fn compute_bands_with_specs(
+    re: &[f32],
+    im: &[f32],
+    specs: &[BandSpec; BAR_COUNT],
+) -> [f32; BAR_COUNT] {
     let mut bars = [0.0f32; BAR_COUNT];
-    if sample_rate == 0 || re.len() < 2 {
+    if re.len() < 2 {
         return bars;
     }
-    let freq_per_bin = sample_rate as f32 / FFT_SIZE as f32;
-    let max_freq = MAX_FREQ_HZ.min(sample_rate as f32 * 0.45).max(MIN_FREQ_HZ * 2.0);
-    let half = re.len() / 2;
-    let ratio = max_freq / MIN_FREQ_HZ;
-    let norm = 2.0 / (FFT_SIZE as f32 * WINDOW_COHERENT_GAIN);
-
-    for (i, bar) in bars.iter_mut().enumerate() {
-        let start_freq = MIN_FREQ_HZ * ratio.powf(i as f32 / BAR_COUNT as f32);
-        let end_freq = MIN_FREQ_HZ * ratio.powf((i + 1) as f32 / BAR_COUNT as f32);
-        let start_bin = ((start_freq / freq_per_bin).ceil() as usize).max(1);
-        let mut end_bin = ((end_freq / freq_per_bin).ceil() as usize).max(start_bin + 1);
-        end_bin = end_bin.min(half);
-
+    let norm = 2.0 / (re.len() as f32 * WINDOW_COHERENT_GAIN);
+    for (bar, spec) in bars.iter_mut().zip(specs.iter()) {
         let mut max_amp = 0.0f32;
-        for bin in start_bin..end_bin {
+        for bin in spec.start_bin..spec.end_bin {
             let amp = (re[bin] * re[bin] + im[bin] * im[bin]).sqrt() * norm;
             if amp > max_amp {
                 max_amp = amp;
             }
         }
-
-        // Gentle high-frequency tilt (+~21 dB across the band range) compensates
-        // the natural rolloff of music without amplifying the noise floor.
-        let progress = i as f32 / (BAR_COUNT as f32 - 1.0).max(1.0);
-        max_amp *= 1.0 + progress * 12.0;
+        max_amp *= spec.tilt;
         let db = 20.0 * max_amp.max(1e-7).log10();
         *bar = ((db - MIN_DB) / (MAX_DB - MIN_DB)).clamp(0.0, 1.0);
     }
     bars
+}
+
+/// Maps FFT bins into logarithmic frequency bands and normalizes to 0..=1.
+#[cfg(test)]
+fn compute_bands(re: &[f32], im: &[f32], sample_rate: u32) -> [f32; BAR_COUNT] {
+    if sample_rate == 0 || re.len() < 2 {
+        return [0.0; BAR_COUNT];
+    }
+    let specs = build_band_specs(sample_rate, re.len());
+    compute_bands_with_specs(re, im, &specs)
 }
 
 #[cfg(test)]

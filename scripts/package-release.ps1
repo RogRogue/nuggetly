@@ -108,6 +108,25 @@ try {
         $zip.Dispose()
     }
 
+    $checksumTargets = @(
+        "Nuggety-win-Setup.exe",
+        "Nuggety-win-Portable.zip",
+        "Nuggety-$Version-full.nupkg"
+    )
+    $checksumLines = foreach ($name in $checksumTargets) {
+        $artifactPath = Join-Path $outDir $name
+        if (Test-Path $artifactPath) {
+            $hash = (Get-FileHash -Path $artifactPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $name"
+        }
+    }
+    $checksumsPath = Join-Path $outDir "SHA256SUMS.txt"
+    [System.IO.File]::WriteAllText(
+        $checksumsPath,
+        ($checksumLines -join "`n") + "`n",
+        [System.Text.UTF8Encoding]::new($false)
+    )
+
     Write-Host "==> Verified self-contained release artifacts in ${outDir}:" -ForegroundColor Green
     Get-ChildItem $outDir -File | Select-Object Name, @{Name="SizeMB";Expression={[Math]::Round($_.Length / 1MB, 2)}} | Format-Table -AutoSize
 } finally {
